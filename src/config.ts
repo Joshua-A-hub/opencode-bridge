@@ -27,6 +27,16 @@ export const DEFAULTS = {
 } as const;
 
 /**
+ * Sent with every prompt. opencode reaches for shell commands to explore a
+ * project, and each one blocks on a permission request. Steering it to its own
+ * file tools keeps the gate strict without turning one task into four prompts.
+ */
+export const SHELL_HINT =
+  'Prefer your built-in file tools (read, glob, list, grep) over shell commands ' +
+  'when exploring or inspecting files: shell commands require explicit human ' +
+  'approval and will block the session until it is granted.';
+
+/**
  * Applied to new sessions when the project does not define its own policy.
  * Reads and edits run unattended; shell commands are gated, because that is
  * where the damage lives.

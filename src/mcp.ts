@@ -6,7 +6,7 @@ import {
   ListToolsRequestSchema,
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
-import { DEFAULT_PERMISSION, loadConfig, type OcxConfig } from './config.js';
+import { DEFAULT_PERMISSION, SHELL_HINT, loadConfig, type OcxConfig } from './config.js';
 import { OcxClient } from './client.js';
 import { compactEvent, iterEvents, type CompactEvent } from './events.js';
 import {
@@ -304,6 +304,7 @@ async function handle(
         session.id,
         {
           parts: [{ type: 'text', text: order }],
+          system: SHELL_HINT,
           ...(model ? { model } : {}),
           ...(variant ? { variant } : {}),
           ...(agent ? { agent } : {}),

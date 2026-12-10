@@ -1,6 +1,13 @@
 #!/usr/bin/env node
 import { resolve } from 'node:path';
-import { DEFAULT_PERMISSION, DEFAULTS, baseUrl, loadConfig, type OcxConfig } from './config.js';
+import {
+  DEFAULT_PERMISSION,
+  DEFAULTS,
+  SHELL_HINT,
+  baseUrl,
+  loadConfig,
+  type OcxConfig,
+} from './config.js';
 import { OcxClient } from './client.js';
 import { runDoctor } from './doctor.js';
 import { compactEvent, formatEvent, iterEvents, type CompactEvent } from './events.js';
@@ -270,6 +277,7 @@ async function cmdDelegate(
     session.id,
     {
       parts: [{ type: 'text', text: order }],
+      system: SHELL_HINT,
       ...(model ? { model } : {}),
       ...(variant ? { variant } : {}),
       ...(agent ? { agent } : {}),

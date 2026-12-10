@@ -28,6 +28,9 @@ Early, but the foundation is real and tested against opencode 1.19.3:
 - [x] MCP server — the same operations for any MCP client
 - [ ] MCP server
 
+New here? Start with [docs/QUICKSTART.md](docs/QUICKSTART.md) — including the exact prompt to
+give your agent.
+
 The design, the API surface it depends on and what was learned by running it live in
 [docs/DESIGN.md](docs/DESIGN.md). A step-by-step manual test plan lives in
 [docs/TESTING.md](docs/TESTING.md).
