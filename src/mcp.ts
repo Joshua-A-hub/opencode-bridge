@@ -377,6 +377,24 @@ async function handle(
       if (!sessionID) return failure('sessionID is required');
       const session = await client.request<SessionInfo>('GET', `/session/${sessionID}`);
       const directory = await resolveDirectory(client, sessionID, optionalString(args, 'dir'));
+
+      let state: 'idle' | 'busy' | 'waiting' = 'idle';
+      try {
+        const statuses = await client.request<Record<string, unknown>>('GET', '/session/status');
+        if (Object.prototype.hasOwnProperty.call(statuses, sessionID)) state = 'busy';
+      } catch {
+        /* status is a nicety */
+      }
+      if (directory) {
+        try {
+          const pending = (await client.permissions(directory)).filter(
+            (item) => item.sessionID === sessionID,
+          );
+          if (pending.length > 0) state = 'waiting';
+        } catch {
+          /* permissions are a nicety too */
+        }
+      }
       const files =
         directory && isGitRepo(directory)
           ? changesSinceBaseline(directory, readBaseline(sessionID)).filter((f) => !f.preexisting)
@@ -384,6 +402,7 @@ async function handle(
       return text({
         sessionID,
         title: session.title ?? null,
+        state,
         model: session.model ?? null,
         agent: session.agent ?? null,
         cost: session.cost ?? 0,

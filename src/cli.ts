@@ -633,6 +633,20 @@ async function cmdReport(
     /* status is a nicety */
   }
 
+  // A session blocked on a permission is not reported as busy by the status
+  // endpoint, so without this it would look idle while waiting for an answer.
+  let pending = 0;
+  if (directory) {
+    try {
+      pending = (await client.permissions(directory)).filter(
+        (item) => item.sessionID === sessionID,
+      ).length;
+    } catch {
+      /* permissions are a nicety too */
+    }
+  }
+  const state: 'idle' | 'busy' | 'waiting' = pending > 0 ? 'waiting' : busy ? 'busy' : 'idle';
+
   const files =
     directory && isGitRepo(directory)
       ? changesSinceBaseline(directory, readBaseline(sessionID))
@@ -663,7 +677,8 @@ async function cmdReport(
       sessionID,
       title: session.title ?? null,
       directory: directory ?? null,
-      busy,
+      state,
+      pendingPermissions: pending,
       model,
       variant: session.model?.variant ?? null,
       agent: session.agent ?? null,
@@ -676,7 +691,7 @@ async function cmdReport(
     () => {
       console.log(`session   ${sessionID}`);
       console.log(`  title     ${session.title ?? '-'}`);
-      console.log(`  state     ${busy ? 'busy' : 'idle'}`);
+      console.log(`  state     ${state}${pending > 0 ? ` (${pending} permission request(s))` : ''}`);
       console.log(
         `  model     ${model ?? 'unknown'}${session.model?.variant ? ` (effort ${session.model.variant})` : ''}`,
       );
