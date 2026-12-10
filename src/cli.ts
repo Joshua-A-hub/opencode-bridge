@@ -1,9 +1,13 @@
 #!/usr/bin/env node
+import { resolve } from 'node:path';
 import { DEFAULTS, baseUrl, loadConfig, type OcxConfig } from './config.js';
 import { OcxClient } from './client.js';
 import { runDoctor } from './doctor.js';
+import { compactEvent, formatEvent, iterEvents, type CompactEvent } from './events.js';
 import { listModels, renderTable } from './models.js';
+import { appendEvent, readCursor, readEvents, writeCursor } from './runs.js';
 import { isUp, logFile, readState, startServer, stopServer } from './server.js';
+import type { Session } from './types.js';
 
 const HELP = `opencode-bridge — run opencode as a supervised subagent
 
@@ -15,6 +19,8 @@ Commands:
   stop               stop the server
   status             show whether it is running, its version and sessions
   models             list providers, models, context, cost and reasoning effort
+  delegate "order"   hand work to opencode; returns a session id immediately
+  watch <session>    what did it do? (--follow to stream until it stops)
   doctor             check opencode version and API compatibility
   help               show this help
 
@@ -22,6 +28,14 @@ Options:
   --port <n>         server port (default ${DEFAULTS.port})
   --password <pw>    basic auth password (or OPENCODE_SERVER_PASSWORD)
   --provider <id>    with \`models\`: only show this provider
+  --dir <path>       working directory for the delegated task
+  --model <p/m>      provider/model, e.g. opencode/big-pickle
+  --variant <name>   reasoning effort; valid values come from \`models\`
+  --agent <name>     opencode agent (default: build)
+  --title <text>     session title
+  --follow           with \`watch\`: stream live until idle, stall or timeout
+  --timeout <s>      with \`watch --follow\`: give up after N seconds (default 600)
+  --stall <s>        with \`watch --follow\`: call it stalled after N quiet seconds (default 180)
   --json             machine-readable output
   --wait <ms>        how long to wait for the server to boot (default 20000)
 
@@ -170,6 +184,187 @@ async function cmdStatus(cfg: OcxConfig, flags: ParsedArgs['flags']): Promise<nu
   return 0;
 }
 
+function parseModelFlag(
+  value: string | boolean | undefined,
+): { providerID: string; modelID: string } | undefined {
+  if (typeof value !== 'string') return undefined;
+  const slash = value.indexOf('/');
+  if (slash <= 0 || slash === value.length - 1) {
+    throw new Error(`--model must look like provider/model, got "${value}"`);
+  }
+  return { providerID: value.slice(0, slash), modelID: value.slice(slash + 1) };
+}
+
+function truncate(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+async function cmdDelegate(
+  cfg: OcxConfig,
+  flags: ParsedArgs['flags'],
+  positional: string[],
+): Promise<number> {
+  const order = positional.join(' ').trim();
+  if (!order) {
+    console.error('delegate needs an order, e.g.: ocbridge delegate "add tests" --dir ./app');
+    return 1;
+  }
+
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+  const directory = resolve(typeof flags.dir === 'string' ? flags.dir : process.cwd());
+  const model = parseModelFlag(flags.model);
+  const agent = typeof flags.agent === 'string' ? flags.agent : undefined;
+  const variant =
+    typeof flags.variant === 'string' ? flags.variant : (cfg.defaultVariant || undefined);
+  const title = typeof flags.title === 'string' ? flags.title : truncate(order, 60);
+
+  const session = await client.createSession(
+    {
+      title,
+      ...(agent ? { agent } : {}),
+      ...(cfg.permission && cfg.permission.length > 0 ? { permission: cfg.permission } : {}),
+    },
+    directory,
+  );
+
+  await client.promptAsync(
+    session.id,
+    {
+      parts: [{ type: 'text', text: order }],
+      ...(model ? { model } : {}),
+      ...(variant ? { variant } : {}),
+      ...(agent ? { agent } : {}),
+    },
+    directory,
+  );
+
+  out(
+    flags,
+    { sessionID: session.id, directory, model: model ?? null, variant: variant ?? null },
+    () => {
+      console.log(`session ${session.id}`);
+      console.log(`  dir     ${directory}`);
+      console.log(
+        `  model   ${model ? `${model.providerID}/${model.modelID}` : 'opencode default'}`,
+      );
+      if (variant) console.log(`  effort  ${variant}`);
+      console.log('');
+      console.log(`follow: ocbridge watch ${session.id} --follow`);
+    },
+  );
+  return 0;
+}
+
+async function cmdWatch(
+  cfg: OcxConfig,
+  flags: ParsedArgs['flags'],
+  positional: string[],
+): Promise<number> {
+  const sessionID = positional[0];
+  if (!sessionID) {
+    console.error('watch needs a session id, e.g.: ocbridge watch ses_abc123');
+    return 1;
+  }
+
+  if (!flags.follow) {
+    const from = readCursor(sessionID);
+    const { events, next } = readEvents(sessionID, from);
+    writeCursor(sessionID, next);
+
+    if (flags.json) {
+      for (const event of events) console.log(JSON.stringify(event));
+    } else if (events.length === 0) {
+      console.log(
+        from === 0
+          ? `no log yet for ${sessionID}; run with --follow to start recording`
+          : `no new events for ${sessionID}`,
+      );
+    } else {
+      for (const event of events) console.log(formatEvent(event));
+    }
+    return 0;
+  }
+
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+
+  let directory = typeof flags.dir === 'string' ? resolve(flags.dir) : undefined;
+  if (!directory) {
+    try {
+      directory = (await client.request<Session>('GET', `/session/${sessionID}`)).directory;
+    } catch {
+      /* the stream does not need it; it is informational */
+    }
+  }
+
+  const timeoutMs = Number(flags.timeout ?? 600) * 1000;
+  const stallMs = Number(flags.stall ?? 180) * 1000;
+  const controller = new AbortController();
+  const deadline = Date.now() + timeoutMs;
+
+  let lastActivity = Date.now();
+  let finished = false;
+  let sawError = false;
+  let lastStatus: string | undefined;
+
+  // A hung model call looks exactly like a thinking one. This timer is the
+  // only way to tell them apart.
+  const stallTimer = setInterval(() => {
+    if (Date.now() - lastActivity > stallMs) controller.abort();
+  }, 2000);
+  const timeoutTimer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    for await (const raw of iterEvents(client.base, cfg.password, controller.signal)) {
+      const event = compactEvent(raw, sessionID);
+      if (!event) continue;
+
+      if (event.type === 'status') {
+        const value = String(event.detail?.status ?? '');
+        if (value === lastStatus) continue;
+        lastStatus = value;
+      }
+
+      lastActivity = Date.now();
+      appendEvent(sessionID, event);
+      if (flags.json) console.log(JSON.stringify(event));
+      else console.log(formatEvent(event));
+
+      if (event.type === 'idle') {
+        finished = true;
+        break;
+      }
+      if (event.type === 'error') sawError = true;
+      if (Date.now() >= deadline) break;
+    }
+  } catch {
+    /* aborted by the stall or timeout timer */
+  } finally {
+    clearInterval(stallTimer);
+    clearTimeout(timeoutTimer);
+  }
+
+  if (!finished) {
+    const stalled = Date.now() - lastActivity > stallMs;
+    const marker: CompactEvent = {
+      at: new Date().toISOString(),
+      type: stalled ? 'stalled' : 'error',
+      session: sessionID,
+      ...(stalled
+        ? { text: 'no activity within --stall budget; the model call is probably hung' }
+        : { text: 'watch stopped before the session reported idle' }),
+    };
+    appendEvent(sessionID, marker);
+    if (flags.json) console.log(JSON.stringify(marker));
+    else console.log(formatEvent(marker));
+  }
+
+  if (!flags.json && directory) console.log(`dir ${directory}`);
+
+  return finished && !sawError ? 0 : 2;
+}
+
 /** Read-only commands may bootstrap the server; it is cheap and idempotent. */
 async function ensureServer(cfg: OcxConfig): Promise<void> {
   if (!(await isUp(cfg))) await startServer(cfg);
@@ -239,7 +434,7 @@ async function cmdDoctor(cfg: OcxConfig, flags: ParsedArgs['flags']): Promise<nu
 }
 
 async function main(argv: string[]): Promise<number> {
-  const { command, flags } = parseArgs(argv);
+  const { command, positional, flags } = parseArgs(argv);
 
   if (!command || command === 'help' || flags.help) {
     console.log(HELP);
@@ -261,6 +456,10 @@ async function main(argv: string[]): Promise<number> {
       return cmdStatus(cfg, flags);
     case 'models':
       return cmdModels(cfg, flags);
+    case 'delegate':
+      return cmdDelegate(cfg, flags, positional);
+    case 'watch':
+      return cmdWatch(cfg, flags, positional);
     case 'doctor':
       return cmdDoctor(cfg, flags);
     default:

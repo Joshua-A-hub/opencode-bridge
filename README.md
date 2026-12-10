@@ -21,7 +21,7 @@ Early, but the foundation is real and tested against opencode 1.19.3:
 - [x] `status` — health, version, live sessions
 - [x] `doctor` — verifies the opencode API surface before you rely on it
 - [x] `models` — catalog with context, cost and reasoning-effort variants
-- [ ] `delegate` / `watch` — hand off work and follow it
+- [x] `delegate` / `watch` — hand off work and follow it, with stall detection
 - [ ] `pending` / `approve` / `deny` — permission gate
 - [ ] `diff` / `report` / `abort`
 - [ ] MCP server
@@ -53,6 +53,34 @@ ocbridge models --json  # same, for an agent to present as options
 ocbridge doctor         # does this opencode version still expose what we need?
 ocbridge stop
 ```
+
+### Delegating work
+
+```bash
+ocbridge delegate "add a test for parseDate" --dir ./app --model opencode/big-pickle
+# session ses_abc123
+# follow: ocbridge watch ses_abc123 --follow
+
+ocbridge watch ses_abc123 --follow   # stream until idle, stall or timeout
+ocbridge watch ses_abc123            # just the new lines since the last check
+```
+
+`delegate` returns immediately: the work happens inside opencode, not in your shell.
+`watch --follow` records the session to `~/.ocx/runs/<session>.ndjson` and prints a compact
+trace:
+
+```
+03:10:48 status  busy
+03:10:50 tool    write (pending)
+03:10:50 tool    write .../final.txt (completed)
+03:10:51 cost    8677 tokens, $0
+03:10:53 text    Listo.
+03:10:54 idle    session finished
+```
+
+A model call can hang with no error at all — the session just stays `busy`. That is why
+`watch --follow` has a `--stall` budget: after that many quiet seconds it reports `STALLED`
+instead of waiting forever. Exit codes: `0` reached idle, `2` did not.
 
 Optional server password:
 
