@@ -14,6 +14,7 @@ import { compactEvent, formatEvent, iterEvents, type CompactEvent } from './even
 import { buildDigest, formatDigest } from './digest.js';
 import { DEFAULT_MAX_ROUNDS, recordReview } from './review.js';
 import { failover } from './failover.js';
+import { filterByScope, readScope, writeScope } from './scope.js';
 import {
   captureBaseline,
   changesSinceBaseline,
@@ -64,6 +65,7 @@ Options:
   --agent <name>     opencode agent (default: build)
   --title <text>     session title
   --snapshot         with \`delegate\`: commit pending changes first (git only)
+  --scope <glob>     with \`delegate\`: files this session owns; repeatable
   --follow           with \`watch\`: stream live until idle, stall or timeout
   --always           with \`approve\`: remember this pattern from now on
   --message <text>   with \`deny\`: reason handed back to the model
@@ -250,6 +252,7 @@ async function cmdDelegate(
   cfg: OcxConfig,
   flags: ParsedArgs['flags'],
   positional: string[],
+  repeated: Record<string, string[]> = {},
 ): Promise<number> {
   const order = positional.join(' ').trim();
   if (!order) {
@@ -294,6 +297,11 @@ async function cmdDelegate(
   // Record what was already dirty so later attribution is honest.
   writeBaseline(session.id, captureBaseline(directory));
 
+  // Declared scope: later used to filter the diff, and by parallel fan-out to
+  // prove two workers cannot touch the same files.
+  const scopes = repeated.scope ?? [];
+  if (scopes.length > 0) writeScope(session.id, scopes);
+
   await client.promptAsync(
     session.id,
     {
@@ -308,7 +316,7 @@ async function cmdDelegate(
 
   out(
     flags,
-    { sessionID: session.id, directory, model: model ?? null, variant: variant ?? null },
+    { sessionID: session.id, directory, model: model ?? null, variant: variant ?? null, scope: scopes },
     () => {
       console.log(`session ${session.id}`);
       console.log(`  dir     ${directory}`);
@@ -316,6 +324,7 @@ async function cmdDelegate(
         `  model   ${model ? `${model.providerID}/${model.modelID}` : 'opencode default'}`,
       );
       if (variant) console.log(`  effort  ${variant}`);
+      if (scopes.length > 0) console.log(`  scope   ${scopes.join(', ')}`);
       console.log('');
       console.log(`follow: ocbridge watch ${session.id} --follow`);
     },
@@ -647,11 +656,17 @@ async function cmdDiff(
     return 1;
   }
 
-  const files = changesSinceBaseline(directory, readBaseline(sessionID));
+  const all = changesSinceBaseline(directory, readBaseline(sessionID));
+  const scope = readScope(sessionID);
+  const files = filterByScope(all, scope);
 
   out(flags, files, () => {
     if (files.length === 0) {
-      console.log('no changes since the session started');
+      console.log(
+        scope.length > 0
+          ? `no changes inside the declared scope (${scope.join(', ')})`
+          : 'no changes since the session started',
+      );
       return;
     }
     for (const file of files) {
@@ -662,6 +677,12 @@ async function cmdDiff(
     const fresh = files.filter((file) => !file.preexisting);
     console.log('');
     console.log(`${fresh.length} file(s) changed by this session`);
+    if (scope.length > 0) {
+      console.log(`scope: ${scope.join(', ')}`);
+      if (all.length > files.length) {
+        console.log(`${all.length - files.length} change(s) outside the scope were ignored`);
+      }
+    }
   });
   return 0;
 }
@@ -703,11 +724,13 @@ async function cmdReport(
   }
   const state: 'idle' | 'busy' | 'waiting' = pending > 0 ? 'waiting' : busy ? 'busy' : 'idle';
 
-  const files =
+  const allChanges =
     directory && isGitRepo(directory)
       ? changesSinceBaseline(directory, readBaseline(sessionID))
       : [];
-  const fresh = files.filter((file) => !file.preexisting);
+  const fresh = filterByScope(allChanges, readScope(sessionID)).filter(
+    (file) => !file.preexisting,
+  );
 
   let todos: TodoItem[] = [];
   if (directory) {
@@ -998,7 +1021,7 @@ async function main(argv: string[]): Promise<number> {
     case 'models':
       return cmdModels(cfg, flags);
     case 'delegate':
-      return cmdDelegate(cfg, flags, positional);
+      return cmdDelegate(cfg, flags, positional, repeated);
     case 'watch':
       return cmdWatch(cfg, flags, positional);
     case 'progress':

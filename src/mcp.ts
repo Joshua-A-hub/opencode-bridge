@@ -23,6 +23,7 @@ import { listModels } from './models.js';
 import { AGENT_INSTRUCTIONS } from './instructions.js';
 import { DEFAULT_MAX_ROUNDS, readReviewState, recordReview, reviewSummary } from './review.js';
 import { failover } from './failover.js';
+import { filterByScope, readScope, writeScope } from './scope.js';
 import { appendEvent, readCursor, readEvents, writeCursor } from './runs.js';
 import { isUp, startServer } from './server.js';
 import type { Session, SessionInfo } from './types.js';
@@ -181,6 +182,12 @@ const TOOLS = [
         snapshot: {
           type: 'boolean',
           description: 'commit pending git changes first, for clean attribution and rollback',
+        },
+        scope: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'files or globs this session owns (e.g. src/auth/**, docs). The diff is filtered to them, and parallel workers must not overlap.',
         },
       },
       required: ['order'],
@@ -374,6 +381,11 @@ async function handle(
       );
       writeBaseline(session.id, captureBaseline(directory));
 
+      const scopes = Array.isArray(args.scope)
+        ? args.scope.filter((value): value is string => typeof value === 'string')
+        : [];
+      if (scopes.length > 0) writeScope(session.id, scopes);
+
       await client.promptAsync(
         session.id,
         {
@@ -386,7 +398,7 @@ async function handle(
         directory,
       );
 
-      return text({ sessionID: session.id, directory, model: model ?? null, variant: variant ?? null, snapshotted });
+      return text({ sessionID: session.id, directory, model: model ?? null, variant: variant ?? null, snapshotted, scope: scopes });
     }
 
     case 'ocbridge_watch': {
@@ -485,7 +497,10 @@ async function handle(
       const directory = await resolveDirectory(client, sessionID, optionalString(args, 'dir'));
       if (!directory) return failure('session has no directory');
       if (!isGitRepo(directory)) return failure(`not a git repository: ${directory}`);
-      return text(changesSinceBaseline(directory, readBaseline(sessionID)));
+      const scope = readScope(sessionID);
+      const all = changesSinceBaseline(directory, readBaseline(sessionID));
+      const files = filterByScope(all, scope);
+      return text({ scope, files, outsideScope: all.length - files.length });
     }
 
     case 'ocbridge_report': {
@@ -513,7 +528,10 @@ async function handle(
       }
       const files =
         directory && isGitRepo(directory)
-          ? changesSinceBaseline(directory, readBaseline(sessionID)).filter((f) => !f.preexisting)
+          ? filterByScope(
+              changesSinceBaseline(directory, readBaseline(sessionID)),
+              readScope(sessionID),
+            ).filter((file) => !file.preexisting)
           : [];
       return text({
         sessionID,
