@@ -182,8 +182,13 @@ DH-code/
    └─ COMPATIBILITY.md
 ```
 
-Stack: **Node + TypeScript**, sin framework de CLI pesado, publicable con `npm i -g ocx`.
+Stack: **Node + TypeScript**, sin framework de CLI pesado, publicable con `npm i -g opencode-bridge`.
 No PowerShell: el proyecto es para cualquiera, y Windows-only lo mata.
+
+**Plataforma:** Windows primero — ahí está el usuario y ahí está el caso raro (el shim `.cmd` que
+`spawn` no puede ejecutar). El código se mantiene neutral: la única rama por sistema operativo es
+la resolución del binario. Linux y macOS deberían funcionar, pero no se declaran soportados hasta
+probar la versión de Windows.
 
 ## 9. Roadmap
 

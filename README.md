@@ -60,6 +60,15 @@ ocbridge serve --password my-secret     # or OPENCODE_SERVER_PASSWORD
 
 Without a password the server is unsecured — which is fine for loopback, but worth knowing.
 
+## Platform
+
+Developed and tested on **Windows** first — that is where opencode's npm shim needs special
+handling (the `opencode` on PATH is a `.cmd` wrapper that `spawn` cannot execute directly, so the
+real `.exe` is resolved instead).
+
+The code is deliberately platform-neutral: the only OS-specific branch is binary resolution.
+Linux and macOS should work, but they are **not supported yet** until the Windows version is solid.
+
 ## Configuration
 
 `.ocx.json` in the working directory:
