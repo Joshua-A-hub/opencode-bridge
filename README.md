@@ -16,17 +16,17 @@ orchestrator agent  ──MCP──►  ocbridge  ──HTTP + SSE──►  ope
 
 Early, but the foundation is real and tested against opencode 1.19.3:
 
-- [x] `serve` — start/reuse a detached opencode server
-- [x] `stop` — clean shutdown with signal fallback
-- [x] `status` — health, version, live sessions
-- [x] `doctor` — verifies the opencode API surface before you rely on it
-- [x] `models` — catalog with context, cost and reasoning-effort variants
+- [x] `serve` / `stop` / `status` / `doctor` — lifecycle and compatibility checks
+- [x] `models` — full catalog, free models first, largest context first
 - [x] `delegate` / `watch` — hand off work and follow it, with stall detection
-- [x] `pending` / `approve` / `deny` — permission gate
-- [x] `abort` — stop a session
+- [x] `progress` — one-line digest: state, tools, files, cost
+- [x] `pending` / `approve` / `deny` — permission gate, decisions tiered by risk
 - [x] `diff` / `report` — git-attributed changes and a cost/token summary
-- [x] MCP server — the same operations for any MCP client
-- [ ] MCP server
+- [x] `review` — bounded review loop: converged, repeated finding, or round cap
+- [x] `failover` — switch a hung session to another free model, probed before switching
+- [x] `fanout` / `watch-many` — parallel workers with disjoint, enforced scopes
+- [x] `abort` — stop a session
+- [x] `mcp` — the same operations for any MCP client, instructions included
 
 New here? Start with [docs/QUICKSTART.md](docs/QUICKSTART.md) — including the exact prompt to
 give your agent.

@@ -1,6 +1,6 @@
 {
   "name": "opencode-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Run opencode as a supervised subagent from any AI agent. CLI + MCP bridge with permission control, live logs and cost reports.",
   "license": "MIT",
   "author": "Joshua-A-hub",
