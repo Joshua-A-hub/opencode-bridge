@@ -22,7 +22,7 @@ const base = {
 test('formats a busy session with time, tools and files', () => {
   const line = formatDigest(base);
   assert.match(line, /trabajando/);
-  assert.match(line, /6m41s/);
+  assert.match(line, /6m 41s/);
   assert.match(line, /11 herramienta/);
   assert.match(line, /bash npm test/);
   assert.match(line, /\+38\/-4/);
