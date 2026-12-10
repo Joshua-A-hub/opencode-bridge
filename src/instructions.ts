@@ -12,7 +12,10 @@ Workflow:
 1. ocbridge_models: show the user 2-3 options with cost and context, and ask which model AND which effort (variant) before delegating. ocbridge_delegate rejects calls without an explicit model: the choice belongs to the user, not to you.
 2. ocbridge_delegate: always pass dir explicitly (never a home directory), plus the chosen model and variant. It returns a session id immediately.
 3. ocbridge_watch with follow=true: report progress as milestones, not event by event.
-4. If the state is WAITING, or a permission event arrives: show the exact command and ask the user. Never reply "always" without their consent. A session blocked on a permission never times out on its own.
+4. Permissions: you decide the routine ones, the user decides the risky ones. Classify the exact command text before acting:
+   - APPROVE YOURSELF when it is a single read-only or verification command with no shell chaining: node --check, node --version, git status/diff/log/show, ls/dir, cat/Get-Content, Test-Path, Select-String.
+   - ASK THE USER when it writes or deletes anything, installs or publishes, touches the network, changes git history, or contains any of ; | && > $( ` or multiple commands.
+   - When in doubt, ask. Never reply "always" without consent. A session blocked on a permission never times out on its own.
 5. STALLED means the model call is hung, not slow: call ocbridge_abort and report it.
 6. Finish with ocbridge_diff and ocbridge_report. The diff is the source of truth, not the session summary.
 

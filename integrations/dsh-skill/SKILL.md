@@ -21,12 +21,26 @@ subagent**: you plan, it executes, you stay in control. The MCP server is
    ask. `ocbridge_delegate` refuses to run without an explicit `model`, so do
    not try to work around it: call `ocbridge_models`, show 2-3 options with
    context and cost, and let them choose — model *and* effort (`variant`).
-2. **Never approve a shell command on your own.** Show the exact command and
-   ask. A session blocked on a permission never times out, and that is
-   deliberate.
+2. **Never approve a destructive command on your own.** But do not turn every
+   permission into a question either: an orchestrator that asks about
+   `node --check` is a messenger, not an orchestrator.
 
-When the user says only "use opencode-bridge for X", those two questions are
-still owed. Everything else you can decide.
+### Who decides a permission
+
+Read the exact command text and classify it:
+
+| Command | Who decides |
+|---|---|
+| `node --check x.js`, `node --version`, `git status`, `git diff`, `git log`, `ls`, `cat`, `Test-Path` — single, no chaining | **You approve**, then report it |
+| Writes or deletes, installs or publishes, network calls, git history changes | **Ask the user** |
+| Contains `;` `\|` `&&` `>` `$(` or more than one command | **Ask the user** — chaining can hide anything |
+| You are unsure | **Ask the user** |
+
+Never use `always` without consent. A session blocked on a permission never
+times out, and that is deliberate.
+
+When the user says only "use opencode-bridge for X", the model question is
+still owed.
 
 ## The loop
 
@@ -44,8 +58,8 @@ ocbridge_models → user picks model + effort → ocbridge_delegate
    immediately: the work happens in opencode's process, not in your turn.
 3. **Supervise.** `ocbridge_watch` with `follow=true`. Report milestones —
    tools used, final text, cost — not every event.
-4. **Permissions.** On `WAITING` or a `permission` event, show the command and
-   ask. Then `ocbridge_permission`.
+4. **Permissions.** Classify the exact command (see the table above), then
+   `ocbridge_permission`. Report what you approved and why.
 5. **Review.** `ocbridge_diff` (git-attributed changes) and `ocbridge_report`
    (model, effort, duration, tokens, cost).
 
