@@ -1,84 +1,84 @@
 ---
 name: orquestar-opencode
 description: >
-  Orquesta opencode como subagente mediante el servidor MCP "opencode-bridge"
-  (herramientas ocbridge_*). Usala cuando el usuario pida delegar trabajo a
-  opencode, ver qué modelos hay disponibles y con qué esfuerzo, supervisar el
-  avance de una sesión, aprobar o negar sus permisos, o revisar qué archivos
-  cambió y cuánto costó.
+  Orchestrates opencode as a supervised subagent through the "opencode-bridge"
+  MCP server (ocbridge_* tools). Use when the user asks to delegate work to
+  opencode, list available models and their reasoning effort, supervise a
+  session, approve or deny its permission requests, or review what it changed
+  and what it cost.
 version: 1.0.0
 ---
 
-# Orquestar opencode
+# Orchestrating opencode
 
-opencode es un agente de código local. Este puente lo convierte en **subagente
-supervisado**: vos planificás, él ejecuta, vos controlás. El servidor MCP se
-llama `opencode-bridge`; esta skill es el playbook para manejarlo.
+opencode is a local coding agent. This bridge turns it into a **supervised
+subagent**: you plan, it executes, you stay in control. The MCP server is
+`opencode-bridge`; this skill is the playbook for driving it.
 
-## El ciclo
+## Two rules that are never skipped
+
+1. **Never pick the model for the user.** If they did not name a model, stop and
+   ask. `ocbridge_delegate` refuses to run without an explicit `model`, so do
+   not try to work around it: call `ocbridge_models`, show 2-3 options with
+   context and cost, and let them choose — model *and* effort (`variant`).
+2. **Never approve a shell command on your own.** Show the exact command and
+   ask. A session blocked on a permission never times out, and that is
+   deliberate.
+
+When the user says only "use opencode-bridge for X", those two questions are
+still owed. Everything else you can decide.
+
+## The loop
 
 ```
-ocbridge_models → elegir modelo + esfuerzo → ocbridge_delegate
-   → ocbridge_watch (follow) → ¿permiso? → ocbridge_permission
+ocbridge_models → user picks model + effort → ocbridge_delegate
+   → ocbridge_watch (follow) → permission? → ocbridge_permission
    → ocbridge_diff + ocbridge_report
 ```
 
-## Paso a paso
+1. **Models.** `ocbridge_models`. Show context, cost and the `variants` list —
+   those strings are the only valid `variant` values. An empty list means the
+   model has no effort setting.
+2. **Delegate.** `ocbridge_delegate` with an explicit `dir` (never a home
+   directory), plus the chosen `model` and `variant`. Returns a `sessionID`
+   immediately: the work happens in opencode's process, not in your turn.
+3. **Supervise.** `ocbridge_watch` with `follow=true`. Report milestones —
+   tools used, final text, cost — not every event.
+4. **Permissions.** On `WAITING` or a `permission` event, show the command and
+   ask. Then `ocbridge_permission`.
+5. **Review.** `ocbridge_diff` (git-attributed changes) and `ocbridge_report`
+   (model, effort, duration, tokens, cost).
 
-1. **Modelos.** Llamá `ocbridge_models`. Presentá 2-3 opciones con contexto y
-   costo. **Preguntá modelo y esfuerzo (`variant`) antes de delegar.** Los
-   valores válidos de `variant` son los que devuelve el campo `variants` de
-   cada modelo; si viene vacío, ese modelo no admite esfuerzo.
+## Non-negotiable checks
 
-2. **Delegar.** `ocbridge_delegate` con `dir` **explícito** (nunca el home),
-   `model` y `variant`. Devuelve un `sessionID` al instante: el trabajo ocurre
-   en el proceso de opencode, no en tu turno.
-
-3. **Supervisar.** `ocbridge_watch` con `follow=true`. Reportá **hitos**
-   (herramienta usada, texto final, costo), no cada evento.
-
-4. **Permisos.** Si el estado es `WAITING` o llega un evento `permission`:
-   mostrá el **comando exacto** y preguntá. Nunca `reply="always"` sin permiso
-   del usuario. Una sesión bloqueada **no expira sola**.
-
-5. **Revisar.** `ocbridge_diff` (qué cambió, atribuido con git) y
-   `ocbridge_report` (modelo, esfuerzo, duración, tokens, costo).
-
-## Reglas que no se negocian
-
-- **El diff es la verdad**, no el resumen de opencode. Si su texto dice "listo"
-  pero el diff está vacío, no hizo nada.
-- **`preexisting`** en el diff = ya estaba sucio antes de la sesión. No se le
-  atribuye a opencode.
-- **`STALLED`** = el modelo se colgó (los gratuitos lo hacen seguido). No es
-  lentitud: llamá `ocbridge_abort` y avisá. Reintentá con otro modelo.
-- **`WAITING`** = esperando tu respuesta. `ocbridge_pending <sesión>` y después
+- **The diff is the truth**, not opencode's summary. If it says "done" and the
+  diff is empty, nothing happened.
+- **`preexisting`** in the diff means the file was already dirty before the
+  session. It is not opencode's work.
+- **`STALLED`** means the model call hung (free-tier models do this often). It
+  is not slowness: call `ocbridge_abort` and say so. Retry with another model.
+- **`WAITING`** means it needs an answer. `ocbridge_pending <session>`, then
   `ocbridge_permission`.
-- Delegá siempre en **un directorio con git**. Sin git no hay `diff` ni
-  `snapshot`, y un error es irreversible.
+- Always delegate into **a git repository**. Without git there is no `diff` and
+  no `snapshot`, and a mistake is irreversible.
 
-## Si el usuario dice solo "usá opencode-bridge para X"
+## Phrases the user may use
 
-Es suficiente. No le pidas que repita el flujo: hacé los pasos 1-5 y andá
-preguntándole lo que necesites en el momento (modelo, esfuerzo, aprobaciones).
-Lo único que nunca se saltea es la pregunta del paso 1 y la aprobación del 4.
-
-## Frases que el usuario puede usar
-
-| Dice | Hacés |
+| They say | You do |
 |---|---|
-| "¿qué modelos hay?" | `ocbridge_models`, con esfuerzo y costo |
-| "hacelo con ese modelo" | `delegate` + `watch` |
-| "¿avanzó?" | `watch` sin follow (solo lo nuevo) o `report` |
-| "¿qué tocó?" | `diff` |
-| "¿cuánto costó?" | `report` |
-| "pará" | `abort` |
+| "what models are there?" | `ocbridge_models`, with effort and cost |
+| "do it with that model" | `delegate` + `watch` |
+| "how is it going?" | `watch` without follow, or `report` |
+| "what did it touch?" | `diff` |
+| "what did it cost?" | `report` |
+| "stop" | `abort` |
 
-## Errores comunes
+## Common errors
 
-| Error | Causa real |
+| Error | Real cause |
 |---|---|
-| `no pending permission` | la sesión no estaba bloqueada, o el id corresponde a otro directorio |
-| `not a git repository` | el `dir` no es un repo; `diff` no puede atribuir |
-| diff vacío tras un snapshot | resuelto desde 0.1.0; si pasa, el servidor MCP es una versión vieja (reiniciar la app) |
-| `STALLED` a los pocos segundos | presupuesto `stallSec` demasiado bajo para un modelo lento |
+| `model is required` | you tried to delegate without asking. Ask first. |
+| `no pending permission` | the session is not blocked, or the id belongs to another directory |
+| `not a git repository` | the `dir` is not a repo; `diff` cannot attribute changes |
+| empty diff after a snapshot | fixed in 0.1.0; if it recurs, the MCP server is running an older build (restart the app) |
+| `STALLED` after a few seconds | `stallSec` is too low for a slow model |

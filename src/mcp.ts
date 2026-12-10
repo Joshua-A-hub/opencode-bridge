@@ -291,12 +291,20 @@ async function handle(
 
       const directory = resolve(optionalString(args, 'dir') ?? process.cwd());
       const modelRaw = optionalString(args, 'model');
-      let model: { providerID: string; modelID: string } | undefined;
-      if (modelRaw) {
-        const slash = modelRaw.indexOf('/');
-        if (slash <= 0) return failure(`model must look like provider/model, got "${modelRaw}"`);
-        model = { providerID: modelRaw.slice(0, slash), modelID: modelRaw.slice(slash + 1) };
+      if (!modelRaw) {
+        // Prose in the tool description is not enough: an agent will happily
+        // pick a model on the user's behalf. Refusing at the boundary is the
+        // only reliable way to keep that decision with the user.
+        return failure(
+          'model is required. Call ocbridge_models, show the user the options with cost ' +
+            'and context, and ask which model and which effort (variant) they want. ' +
+            'Do not choose one on their behalf.',
+        );
       }
+
+      const slash = modelRaw.indexOf('/');
+      if (slash <= 0) return failure(`model must look like provider/model, got "${modelRaw}"`);
+      const model = { providerID: modelRaw.slice(0, slash), modelID: modelRaw.slice(slash + 1) };
 
       const agent = optionalString(args, 'agent');
       const variant = optionalString(args, 'variant') ?? cfg.defaultVariant;
