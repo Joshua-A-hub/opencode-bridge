@@ -1,0 +1,15 @@
+# Normalize line endings so the repo is LF everywhere (Windows checkouts too).
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binaries.
+*.png binary
+*.jpg binary
+*.ico binary
+*.gif binary
+
+# Linguist: keep the docs from being counted as the main language.
+PLAN.md linguist-documentation
