@@ -1,6 +1,7 @@
 import type { OcxClient } from './client.js';
 import { changesSinceBaseline, isGitRepo, readBaseline } from './git.js';
 import { readEvents } from './runs.js';
+import { filterByScope, readScope } from './scope.js';
 import type { SessionInfo } from './types.js';
 
 export type DigestState = 'idle' | 'busy' | 'waiting' | 'stalled';
@@ -68,6 +69,28 @@ export async function buildDigest(
   const lastToolTitle = lastToolEvent?.detail?.title ?? lastToolEvent?.detail?.tool;
   const lastEvent = events[events.length - 1];
 
+  // The run log only exists if somebody watched the session. The API is the
+  // authoritative source, so count tools from the messages and fall back to
+  // the log when the request fails.
+  let toolCount = toolEvents.length;
+  let lastToolTitleOverride: string | null = null;
+  try {
+    const messages = await client.request<{ parts?: { type?: string; tool?: string; state?: { title?: string } }[] }[]>(
+      'GET',
+      `/session/${sessionID}/message`,
+    );
+    const toolParts = messages.flatMap((message) =>
+      (message.parts ?? []).filter((part) => part.type === 'tool'),
+    );
+    toolCount = toolParts.length;
+    const last = toolParts[toolParts.length - 1];
+    if (last) {
+      lastToolTitleOverride = last.state?.title ?? last.tool ?? null;
+    }
+  } catch {
+    /* the log count is a decent fallback */
+  }
+
   const createdAt = session?.time?.created ?? now;
   const updatedAt = session?.time?.updated ?? createdAt;
   const quietBase = lastEvent ? Date.parse(lastEvent.at) : updatedAt;
@@ -107,9 +130,12 @@ export async function buildDigest(
   let additions = 0;
   let deletions = 0;
   if (directory && isGitRepo(directory)) {
-    const changed = changesSinceBaseline(directory, readBaseline(sessionID)).filter(
-      (file) => !file.preexisting,
-    );
+    // Scope matters here more than anywhere else: without it, one parallel
+    // worker would report another worker's files as its own progress.
+    const changed = filterByScope(
+      changesSinceBaseline(directory, readBaseline(sessionID)),
+      readScope(sessionID),
+    ).filter((file) => !file.preexisting);
     files = changed.length;
     additions = changed.reduce((sum, file) => sum + file.additions, 0);
     deletions = changed.reduce((sum, file) => sum + file.deletions, 0);
@@ -125,8 +151,11 @@ export async function buildDigest(
     quietMs,
     model: session?.model ? `${session.model.providerID}/${session.model.id}` : null,
     variant: session?.model?.variant ?? null,
-    tools: toolEvents.length,
-    lastTool: lastToolTitle ? String(lastToolTitle) : null,
+    tools: toolCount,
+    lastTool: (() => {
+      const title = lastToolTitleOverride ?? lastToolTitle;
+      return title ? String(title) : null;
+    })(),
     files,
     additions,
     deletions,

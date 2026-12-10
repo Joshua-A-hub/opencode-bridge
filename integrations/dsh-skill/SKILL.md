@@ -96,6 +96,32 @@ Sesión continuada.
 stop, tell the user, and decide whether to continue with your own tools. A paid
 model is a decision only the user can make, and they may not even have a key.
 
+## Parallel workers
+
+Only when the task splits into units with **disjoint files** and each unit has
+its own definition of done. If they share files, or you cannot say where each
+one writes, use a single session. When in doubt: single session.
+
+```
+ocbridge_delegate_many(dir, model, variant, workers: [
+  { title, order, scope: ["src/auth/**"] },
+  { title, order, scope: ["docs/**"] }
+])
+```
+
+- Every worker **must** declare `scope`; without it disjointness is unprovable
+  and the plan is rejected.
+- The whole plan is rejected **before any session exists** if two scopes
+  overlap (identical, nested, or covered by a glob).
+- One snapshot, then all sessions are created; a failure mid-way aborts the
+  ones already started.
+- Cap is 4. Raise it only for a genuinely heavy task, and say why.
+- Same model and effort for every worker — that is the user's choice, made once.
+
+Each worker's `diff` is filtered to its own scope, so `auth` cannot claim
+`parser`'s files. If a worker ends in `WAITING`, answer its permission like any
+other session.
+
 ## Review loop
 
 When a session reaches idle, the task is not finished — it is *reviewed*. Look

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   DEFAULT_PERMISSION,
@@ -15,6 +16,7 @@ import { buildDigest, formatDigest } from './digest.js';
 import { DEFAULT_MAX_ROUNDS, recordReview } from './review.js';
 import { failover } from './failover.js';
 import { filterByScope, readScope, writeScope } from './scope.js';
+import { DEFAULT_MAX_WORKERS, executeFanout, type WorkerSpec } from './fanout.js';
 import {
   captureBaseline,
   changesSinceBaseline,
@@ -45,6 +47,7 @@ Commands:
   progress <session> one-line progress snapshot (state, tools, files, cost)
   review <session>   record a review round and decide whether to iterate
   failover <session> switch a stuck session to another free model
+  fanout             start several parallel workers from a plan file
   pending [session]  permission requests waiting for an answer
   approve <target>   allow a pending request (session id or permission id)
   deny <target>      refuse a pending request
@@ -66,6 +69,8 @@ Options:
   --title <text>     session title
   --snapshot         with \`delegate\`: commit pending changes first (git only)
   --scope <glob>     with \`delegate\`: files this session owns; repeatable
+  --plan <file>      with \`fanout\`: JSON plan with dir, model and workers
+  --max-workers <n>  with \`fanout\`: override the cap of 4
   --follow           with \`watch\`: stream live until idle, stall or timeout
   --always           with \`approve\`: remember this pattern from now on
   --message <text>   with \`deny\`: reason handed back to the model
@@ -929,6 +934,76 @@ async function cmdFailover(
   return result.exhausted ? 1 : 0;
 }
 
+async function cmdFanout(
+  cfg: OcxConfig,
+  flags: ParsedArgs['flags'],
+): Promise<number> {
+  const planPath = typeof flags.plan === 'string' ? resolve(flags.plan) : undefined;
+  if (!planPath) {
+    console.error('fanout needs --plan <file.json>');
+    return 1;
+  }
+
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(readFileSync(planPath, 'utf8')) as Record<string, unknown>;
+  } catch (error) {
+    console.error(`cannot read plan: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+
+  const dir = resolve(
+    typeof flags.dir === 'string' ? flags.dir : String(raw.dir ?? process.cwd()),
+  );
+  const modelRaw = typeof flags.model === 'string' ? flags.model : String(raw.model ?? '');
+  const slash = modelRaw.indexOf('/');
+  if (slash <= 0) {
+    console.error('the plan needs a model (provider/model), or pass --model');
+    return 1;
+  }
+
+  const workers: WorkerSpec[] = (Array.isArray(raw.workers) ? raw.workers : [])
+    .filter((value): value is Record<string, unknown> => typeof value === 'object' && value !== null)
+    .map((value) => ({
+      order: typeof value.order === 'string' ? value.order : '',
+      ...(typeof value.title === 'string' ? { title: value.title } : {}),
+      scope: Array.isArray(value.scope)
+        ? value.scope.filter((item): item is string => typeof item === 'string')
+        : [],
+    }));
+
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+
+  const variant = typeof flags.variant === 'string' ? flags.variant : (raw.variant as string | undefined);
+
+  try {
+    const result = await executeFanout(client, {
+      dir,
+      model: { providerID: modelRaw.slice(0, slash), modelID: modelRaw.slice(slash + 1) },
+      ...(variant ? { variant } : {}),
+      snapshot: flags.snapshot === true || raw.snapshot === true,
+      ...(Number.isFinite(Number(flags['max-workers']))
+        ? { maxWorkers: Number(flags['max-workers']) }
+        : {}),
+      workers,
+    });
+
+    out(flags, { ...result, dir }, () => {
+      console.log(`${result.workers} worker(s) started in ${dir}`);
+      for (const session of result.sessions) {
+        console.log(`  ${session.sessionID}  ${session.title}`);
+        console.log(`      scope ${session.scope.join(', ')}`);
+      }
+      if (result.snapshotted) console.log('snapshot: pending changes committed before starting');
+    });
+    return 0;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+}
+
 /** Read-only commands may bootstrap the server; it is cheap and idempotent. */
 async function ensureServer(cfg: OcxConfig): Promise<void> {
   if (!(await isUp(cfg))) await startServer(cfg);
@@ -1030,6 +1105,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdReview(cfg, flags, positional, repeated);
     case 'failover':
       return cmdFailover(cfg, flags, positional);
+    case 'fanout':
+      return cmdFanout(cfg, flags);
     case 'pending':
       return cmdPending(cfg, flags, positional);
     case 'approve':

@@ -24,6 +24,7 @@ import { AGENT_INSTRUCTIONS } from './instructions.js';
 import { DEFAULT_MAX_ROUNDS, readReviewState, recordReview, reviewSummary } from './review.js';
 import { failover } from './failover.js';
 import { filterByScope, readScope, writeScope } from './scope.js';
+import { DEFAULT_MAX_WORKERS, executeFanout, type WorkerSpec } from './fanout.js';
 import { appendEvent, readCursor, readEvents, writeCursor } from './runs.js';
 import { isUp, startServer } from './server.js';
 import type { Session, SessionInfo } from './types.js';
@@ -258,6 +259,36 @@ const TOOLS = [
     },
   },
   {
+    name: 'ocbridge_delegate_many',
+    description:
+      'Fan one task out to several parallel workers. Every worker must declare a scope and the scopes must be disjoint: the whole plan is rejected before anything starts if they overlap. Does a single snapshot, then creates all sessions and queues the orders. Cap is 4 by default.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dir: { type: 'string' },
+        model: { type: 'string', description: 'provider/model, shared by every worker' },
+        variant: { type: 'string' },
+        snapshot: { type: 'boolean' },
+        maxWorkers: { type: 'number', description: `default ${DEFAULT_MAX_WORKERS}` },
+        workers: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              order: { type: 'string', description: 'the worker brief: goal, scope, limits, done' },
+              scope: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['order', 'scope'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['dir', 'model', 'workers'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'ocbridge_pending',
     description: 'List permission requests waiting for an answer.',
     inputSchema: {
@@ -435,6 +466,45 @@ async function handle(
         skipProbe: args.skipProbe === true,
       });
       return text(result);
+    }
+
+    case 'ocbridge_delegate_many': {
+      const dirRaw = optionalString(args, 'dir');
+      const modelRaw = optionalString(args, 'model');
+      if (!dirRaw) return failure('dir is required');
+      if (!modelRaw) {
+        return failure(
+          'model is required. Ask the user which model and effort they want; the whole fan-out uses it.',
+        );
+      }
+      const slash = modelRaw.indexOf('/');
+      if (slash <= 0) return failure(`model must look like provider/model, got "${modelRaw}"`);
+
+      const workers: WorkerSpec[] = (Array.isArray(args.workers) ? args.workers : [])
+        .filter((value): value is Record<string, unknown> => typeof value === 'object' && value !== null)
+        .map((value) => ({
+          order: typeof value.order === 'string' ? value.order : '',
+          ...(typeof value.title === 'string' ? { title: value.title } : {}),
+          scope: Array.isArray(value.scope)
+            ? value.scope.filter((item): item is string => typeof item === 'string')
+            : [],
+        }));
+
+      try {
+        const result = await executeFanout(client, {
+          dir: resolve(dirRaw),
+          model: { providerID: modelRaw.slice(0, slash), modelID: modelRaw.slice(slash + 1) },
+          ...(optionalString(args, 'variant') ? { variant: optionalString(args, 'variant') } : {}),
+          ...(args.snapshot === true ? { snapshot: true } : {}),
+          ...(Number.isFinite(Number(args.maxWorkers))
+            ? { maxWorkers: Number(args.maxWorkers) }
+            : {}),
+          workers,
+        });
+        return text(result);
+      } catch (error) {
+        return failure(error instanceof Error ? error.message : String(error));
+      }
     }
 
     case 'ocbridge_review': {
