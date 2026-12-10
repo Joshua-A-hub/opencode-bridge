@@ -21,6 +21,7 @@ import {
 } from './git.js';
 import { listModels } from './models.js';
 import { AGENT_INSTRUCTIONS } from './instructions.js';
+import { DEFAULT_MAX_ROUNDS, readReviewState, recordReview, reviewSummary } from './review.js';
 import { appendEvent, readCursor, readEvents, writeCursor } from './runs.js';
 import { isUp, startServer } from './server.js';
 import type { Session, SessionInfo } from './types.js';
@@ -213,6 +214,26 @@ const TOOLS = [
     },
   },
   {
+    name: 'ocbridge_review',
+    description:
+      'Record a review round for a session and decide whether to iterate. Pass the number of findings and one short signature per finding. Returns shouldContinue=false when it converged, when a finding repeats from the previous round, or when the round cap is reached.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionID: { type: 'string' },
+        findings: { type: 'number', description: 'how many problems the review found' },
+        signatures: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'one short label per finding, used to detect repeats',
+        },
+        maxRounds: { type: 'number', description: `default ${DEFAULT_MAX_ROUNDS}` },
+      },
+      required: ['sessionID', 'findings'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'ocbridge_pending',
     description: 'List permission requests waiting for an answer.',
     inputSchema: {
@@ -374,6 +395,29 @@ async function handle(
       const dir = optionalString(args, 'dir');
       const digest = await buildDigest(client, sessionID, { ...(dir ? { dir } : {}) });
       return text({ digest, line: formatDigest(digest) });
+    }
+
+    case 'ocbridge_review': {
+      const sessionID = optionalString(args, 'sessionID');
+      if (!sessionID) return failure('sessionID is required');
+
+      const findings = Number(args.findings ?? 0);
+      if (!Number.isFinite(findings) || findings < 0) {
+        return failure('findings must be a non-negative number');
+      }
+
+      const signatures = Array.isArray(args.signatures)
+        ? args.signatures.filter((value): value is string => typeof value === 'string')
+        : [];
+      const maxRounds = Number.isFinite(Number(args.maxRounds))
+        ? Number(args.maxRounds)
+        : DEFAULT_MAX_ROUNDS;
+
+      const decision = recordReview(sessionID, findings, signatures, maxRounds);
+      return text({
+        ...decision,
+        history: reviewSummary(readReviewState(sessionID)),
+      });
     }
 
     case 'ocbridge_pending': {

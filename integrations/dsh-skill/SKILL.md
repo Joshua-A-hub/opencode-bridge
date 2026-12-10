@@ -73,6 +73,47 @@ ocbridge_models → user picks model + effort → ocbridge_delegate
 5. **Review.** `ocbridge_diff` (git-attributed changes) and `ocbridge_report`
    (model, effort, duration, tokens, cost).
 
+## Review loop
+
+When a session reaches idle, the task is not finished — it is *reviewed*. Look
+at the evidence, not at opencode's summary.
+
+| Category | What you check |
+|---|---|
+| Correctness | do tests exist, do they pass, obvious bugs |
+| Completeness | the original request, point by point |
+| Consistency | does it follow the project's structure and style |
+| Leftovers | debug logs, TODOs, temp files, dead code |
+| Documentation | can someone else run it from the README |
+
+Then:
+
+1. `ocbridge_review` with `findings` and one short signature per finding.
+2. **If it says continue** → write `REVIEW.md` in the repo and delegate the
+   fixes:
+   ```
+   Leé REVIEW.md y aplicá solo la ronda N. No toques nada más.
+   ```
+3. **If it says stop** → report to the user what remains and why.
+
+```markdown
+# REVIEW.md — ronda 2
+
+## Hallazgos
+- [P1] cube.js acepta size 0 y negativos
+
+## Cambios pedidos
+- Rechazar size < 1 con un mensaje claro
+
+## Definición de terminado
+- node --check cube.js pasa
+- existe un test que cubre size = 0
+```
+
+**Never loop without calling `ocbridge_review`.** It is what caps the rounds
+(2 by default) and what detects a finding that came back unchanged — the two
+signals that the loop is not converging and a human is needed.
+
 ## Non-negotiable checks
 
 - **The diff is the truth**, not opencode's summary. If it says "done" and the

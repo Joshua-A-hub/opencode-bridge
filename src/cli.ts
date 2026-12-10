@@ -12,6 +12,7 @@ import { OcxClient } from './client.js';
 import { runDoctor } from './doctor.js';
 import { compactEvent, formatEvent, iterEvents, type CompactEvent } from './events.js';
 import { buildDigest, formatDigest } from './digest.js';
+import { DEFAULT_MAX_ROUNDS, recordReview } from './review.js';
 import {
   captureBaseline,
   changesSinceBaseline,
@@ -40,6 +41,7 @@ Commands:
   delegate "order"   hand work to opencode; returns a session id immediately
   watch <session>    what did it do? (--follow to stream until it stops)
   progress <session> one-line progress snapshot (state, tools, files, cost)
+  review <session>   record a review round and decide whether to iterate
   pending [session]  permission requests waiting for an answer
   approve <target>   allow a pending request (session id or permission id)
   deny <target>      refuse a pending request
@@ -66,6 +68,9 @@ Options:
   --timeout <s>      with \`watch --follow\`: give up after N seconds (default 600)
   --stall <s>        with \`watch --follow\`: call it stalled after N quiet seconds (default 180)
   --heartbeat <s>    with \`watch --follow\`: print a progress digest every N seconds
+  --findings <n>     with \`review\`: how many problems this round found
+  --signatures <json> with \`review\`: JSON array of short labels (prefer repeated --signature)
+  --max-rounds <n>   with \`review\`: review budget (default 2)
   --json             machine-readable output
   --wait <ms>        how long to wait for the server to boot (default 20000)
 
@@ -86,11 +91,18 @@ interface ParsedArgs {
   command?: string;
   positional: string[];
   flags: Record<string, string | boolean>;
+  /** Flags given more than once, in order (e.g. --signature a --signature b). */
+  repeated: Record<string, string[]>;
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
   const positional: string[] = [];
   const flags: Record<string, string | boolean> = {};
+  const repeated: Record<string, string[]> = {};
+
+  const remember = (key: string, value: string): void => {
+    repeated[key] = [...(repeated[key] ?? []), value];
+  };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -100,12 +112,14 @@ function parseArgs(argv: string[]): ParsedArgs {
       const eq = arg.indexOf('=');
       if (eq !== -1) {
         flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        remember(arg.slice(2, eq), arg.slice(eq + 1));
         continue;
       }
       const key = arg.slice(2);
       const next = argv[i + 1];
       if (next !== undefined && !next.startsWith('-')) {
         flags[key] = next;
+        remember(key, next);
         i++;
       } else {
         flags[key] = true;
@@ -118,6 +132,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       const next = argv[i + 1];
       if (next !== undefined && !next.startsWith('-')) {
         flags[key] = next;
+        remember(key, next);
         i++;
       } else {
         flags[key] = true;
@@ -128,7 +143,7 @@ function parseArgs(argv: string[]): ParsedArgs {
     positional.push(arg);
   }
 
-  return { command: positional[0], positional: positional.slice(1), flags };
+  return { command: positional[0], positional: positional.slice(1), flags, repeated };
 }
 
 function cfgFrom(flags: Record<string, string | boolean>): OcxConfig {
@@ -785,6 +800,64 @@ async function cmdProgress(
   return 0;
 }
 
+/**
+ * Records a review round and says whether to iterate. The state lives on disk
+ * so an interrupted conversation cannot lose track of how many rounds were
+ * already spent.
+ */
+async function cmdReview(
+  _cfg: OcxConfig,
+  flags: ParsedArgs['flags'],
+  positional: string[],
+  repeated: Record<string, string[]> = {},
+): Promise<number> {
+  const sessionID = positional[0];
+  if (!sessionID) {
+    console.error('review needs a session id');
+    return 1;
+  }
+
+  const findings = Number(flags.findings ?? 0);
+  if (!Number.isFinite(findings) || findings < 0) {
+    console.error('--findings must be a non-negative number');
+    return 1;
+  }
+
+  // `--signature` may be repeated; JSON in --signatures is kept as a fallback,
+  // though shells that eat quotes make the repeated form much more reliable.
+  let signatures = repeated.signature ?? [];
+  if (signatures.length === 0 && typeof flags.signatures === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(flags.signatures);
+      if (Array.isArray(parsed)) {
+        signatures = parsed.filter((value): value is string => typeof value === 'string');
+      }
+    } catch {
+      console.error('--signatures must be a JSON array, or use repeated --signature');
+      return 1;
+    }
+  }
+
+  const declared = Number(flags['max-rounds']);
+  const maxRounds = Number.isFinite(declared) ? declared : DEFAULT_MAX_ROUNDS;
+  const decision = recordReview(sessionID, findings, signatures, maxRounds);
+
+  out(flags, decision, () => {
+    console.log(
+      `ronda ${decision.round}/${decision.maxRounds}: ${decision.findings} hallazgo(s) -> ${decision.reason}`,
+    );
+    if (decision.repeated.length > 0) {
+      console.log(`  repetidos: ${decision.repeated.join(', ')}`);
+    }
+    console.log(
+      decision.shouldContinue
+        ? 'seguir: escribir las mejoras, delegarlas y volver a revisar'
+        : 'detener: informar al usuario',
+    );
+  });
+  return 0;
+}
+
 /** Read-only commands may bootstrap the server; it is cheap and idempotent. */
 async function ensureServer(cfg: OcxConfig): Promise<void> {
   if (!(await isUp(cfg))) await startServer(cfg);
@@ -854,7 +927,7 @@ async function cmdDoctor(cfg: OcxConfig, flags: ParsedArgs['flags']): Promise<nu
 }
 
 async function main(argv: string[]): Promise<number> {
-  const { command, positional, flags } = parseArgs(argv);
+  const { command, positional, flags, repeated } = parseArgs(argv);
 
   if (flags.version || command === 'version') {
     console.log(`opencode-bridge ${VERSION}`);
@@ -882,6 +955,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdWatch(cfg, flags, positional);
     case 'progress':
       return cmdProgress(cfg, flags, positional);
+    case 'review':
+      return cmdReview(cfg, flags, positional, repeated);
     case 'pending':
       return cmdPending(cfg, flags, positional);
     case 'approve':

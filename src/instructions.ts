@@ -18,6 +18,7 @@ Workflow:
    - When in doubt, ask. Never reply "always" without consent. A session blocked on a permission never times out on its own.
 5. STALLED means the model call is hung, not slow: call ocbridge_abort and report it.
 6. Finish with ocbridge_diff and ocbridge_report. The diff is the source of truth, not the session summary.
+7. Review loop: once the session is idle, review the result yourself against the original request — correctness (do tests exist and pass?), completeness against the brief, consistency with the project, leftovers (debug logs, TODOs, temp files), documentation. Record the round with ocbridge_review, passing one short signature per finding. If it says continue, write REVIEW.md in the repo, delegate the fixes, and watch again. If it says stop, report what remains and why. Never loop without calling ocbridge_review: it is what caps the rounds.
 
 Rules:
 - Shell commands are gated by the user; reads and edits run unattended. Do not weaken the gate.
