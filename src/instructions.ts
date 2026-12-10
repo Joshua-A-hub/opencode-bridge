@@ -14,7 +14,7 @@ Workflow:
 3. ocbridge_watch with follow=true: report progress as milestones, not event by event.
 4. Permissions: you decide the routine ones, the user decides the risky ones. Classify the exact command text before acting:
    - APPROVE YOURSELF when it is a single read-only or verification command with no shell chaining: node --check, node --version, git status/diff/log/show, ls/dir, cat/Get-Content, Test-Path, Select-String.
-   - ASK THE USER when it writes or deletes anything, installs or publishes, touches the network, changes git history, or contains any of ; | && > $( ` or multiple commands.
+   - ASK THE USER when it writes or deletes anything, installs or publishes, touches the network, changes git history, or contains shell chaining (; | && > $() or backticks) or more than one command.
    - When in doubt, ask. Never reply "always" without consent. A session blocked on a permission never times out on its own.
 5. STALLED means the model call is hung, not slow: call ocbridge_abort and report it.
 6. Finish with ocbridge_diff and ocbridge_report. The diff is the source of truth, not the session summary.
