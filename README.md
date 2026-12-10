@@ -28,7 +28,8 @@ Early, but the foundation is real and tested against opencode 1.19.3:
 - [x] MCP server — the same operations for any MCP client
 - [ ] MCP server
 
-The design and the reasoning behind it live in [PLAN.md](PLAN.md).
+The design, the API surface it depends on and what was learned by running it live in
+[docs/DESIGN.md](docs/DESIGN.md).
 
 ## Install
 

@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Run opencode as a supervised subagent from any AI agent. CLI + MCP bridge with permission control, live logs and cost reports.",
   "license": "MIT",
+  "author": "Joshua-A-hub",
   "type": "module",
   "bin": {
     "ocbridge": "dist/cli.js"
@@ -15,8 +16,17 @@
   "engines": {
     "node": ">=20"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Joshua-A-hub/opencode-bridge.git"
+  },
+  "homepage": "https://github.com/Joshua-A-hub/opencode-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/Joshua-A-hub/opencode-bridge/issues"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "node --experimental-strip-types src/cli.ts",
     "prepare": "npm run build"
   },
@@ -27,7 +37,9 @@
     "ai-agents",
     "orchestration",
     "subagent",
-    "coding-agent"
+    "coding-agent",
+    "claude-code",
+    "cursor"
   ],
   "devDependencies": {
     "@types/node": "^22.10.2",
