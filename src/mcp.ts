@@ -22,6 +22,7 @@ import {
 import { listModels } from './models.js';
 import { AGENT_INSTRUCTIONS } from './instructions.js';
 import { DEFAULT_MAX_ROUNDS, readReviewState, recordReview, reviewSummary } from './review.js';
+import { failover } from './failover.js';
 import { appendEvent, readCursor, readEvents, writeCursor } from './runs.js';
 import { isUp, startServer } from './server.js';
 import type { Session, SessionInfo } from './types.js';
@@ -234,6 +235,22 @@ const TOOLS = [
     },
   },
   {
+    name: 'ocbridge_failover',
+    description:
+      'Use when the chosen model hangs (STALLED) or errors: picks a replacement automatically. Free models only, context >= 1M first, probes the candidate before switching, then continues the same session. Never switches to a paid model: if no free model answers, it stops and says so.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionID: { type: 'string' },
+        minContext: { type: 'number', description: 'preferred context floor, default 1048576' },
+        maxProbes: { type: 'number', description: 'how many candidates to test, default 3' },
+        skipProbe: { type: 'boolean', description: 'switch without testing (fast, riskier)' },
+      },
+      required: ['sessionID'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'ocbridge_pending',
     description: 'List permission requests waiting for an answer.',
     inputSchema: {
@@ -395,6 +412,17 @@ async function handle(
       const dir = optionalString(args, 'dir');
       const digest = await buildDigest(client, sessionID, { ...(dir ? { dir } : {}) });
       return text({ digest, line: formatDigest(digest) });
+    }
+
+    case 'ocbridge_failover': {
+      const sessionID = optionalString(args, 'sessionID');
+      if (!sessionID) return failure('sessionID is required');
+      const result = await failover(client, sessionID, {
+        ...(Number.isFinite(Number(args.minContext)) ? { minContext: Number(args.minContext) } : {}),
+        ...(Number.isFinite(Number(args.maxProbes)) ? { maxProbes: Number(args.maxProbes) } : {}),
+        skipProbe: args.skipProbe === true,
+      });
+      return text(result);
     }
 
     case 'ocbridge_review': {

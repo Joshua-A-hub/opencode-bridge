@@ -28,9 +28,11 @@ function q(directory?: string): string {
  */
 export class OcxClient {
   readonly base: string;
+  readonly password: string | undefined;
 
   constructor(private readonly cfg: OcxConfig) {
     this.base = baseUrl(cfg);
+    this.password = cfg.password;
   }
 
   private headers(): Record<string, string> {

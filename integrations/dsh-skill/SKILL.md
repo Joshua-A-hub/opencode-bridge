@@ -73,6 +73,29 @@ ocbridge_models → user picks model + effort → ocbridge_delegate
 5. **Review.** `ocbridge_diff` (git-attributed changes) and `ocbridge_report`
    (model, effort, duration, tokens, cost).
 
+## When the model fails
+
+`STALLED` is not slowness. Free models hang silently, and retrying the same one
+wastes time. Call `ocbridge_failover`:
+
+1. aborts the hung call;
+2. orders free models by context — **≥1M first**, smaller ones only as fallback;
+3. **probes** each candidate with a trivial prompt before committing (~20s);
+4. drops models that already failed in this session;
+5. continues the same session with the first that answers, choosing the effort
+   itself.
+
+Report the switch, always:
+
+```
+big-pickle sin responder hace 3m → muse-ember-1.1-free (1.05M ctx, effort high).
+Sesión continuada.
+```
+
+**If it returns `exhausted`**, no free model works. Do not switch to a paid one:
+stop, tell the user, and decide whether to continue with your own tools. A paid
+model is a decision only the user can make, and they may not even have a key.
+
 ## Review loop
 
 When a session reaches idle, the task is not finished — it is *reviewed*. Look

@@ -13,6 +13,7 @@ import { runDoctor } from './doctor.js';
 import { compactEvent, formatEvent, iterEvents, type CompactEvent } from './events.js';
 import { buildDigest, formatDigest } from './digest.js';
 import { DEFAULT_MAX_ROUNDS, recordReview } from './review.js';
+import { failover } from './failover.js';
 import {
   captureBaseline,
   changesSinceBaseline,
@@ -42,6 +43,7 @@ Commands:
   watch <session>    what did it do? (--follow to stream until it stops)
   progress <session> one-line progress snapshot (state, tools, files, cost)
   review <session>   record a review round and decide whether to iterate
+  failover <session> switch a stuck session to another free model
   pending [session]  permission requests waiting for an answer
   approve <target>   allow a pending request (session id or permission id)
   deny <target>      refuse a pending request
@@ -858,6 +860,52 @@ async function cmdReview(
   return 0;
 }
 
+/**
+ * Switches a stuck session to another free model: probes candidates in
+ * context order, then continues the same session with the first that answers.
+ */
+async function cmdFailover(
+  cfg: OcxConfig,
+  flags: ParsedArgs['flags'],
+  positional: string[],
+): Promise<number> {
+  const sessionID = positional[0];
+  if (!sessionID) {
+    console.error('failover needs a session id');
+    return 1;
+  }
+
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+
+  const minContext = Number(flags['min-context']);
+  const maxProbes = Number(flags['max-probes']);
+
+  const result = await failover(client, sessionID, {
+    ...(Number.isFinite(minContext) ? { minContext } : {}),
+    ...(Number.isFinite(maxProbes) ? { maxProbes } : {}),
+    skipProbe: flags['skip-probe'] === true,
+  });
+
+  out(flags, result, () => {
+    if (result.exhausted) {
+      console.log('sin modelos gratuitos disponibles');
+      console.log(`  ${result.message}`);
+      return;
+    }
+    console.log(
+      `cambiado: ${result.previousModel ?? 'ninguno'} -> ${result.chosen}` +
+        (result.variant ? ` (effort ${result.variant})` : ''),
+    );
+    for (const probe of result.probed) {
+      console.log(`  probe ${probe.model}: ${probe.ok ? 'ok' : 'sin respuesta'} (${Math.round(probe.ms / 1000)}s)`);
+    }
+    console.log(`  ${result.message}`);
+  });
+
+  return result.exhausted ? 1 : 0;
+}
+
 /** Read-only commands may bootstrap the server; it is cheap and idempotent. */
 async function ensureServer(cfg: OcxConfig): Promise<void> {
   if (!(await isUp(cfg))) await startServer(cfg);
@@ -957,6 +1005,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdProgress(cfg, flags, positional);
     case 'review':
       return cmdReview(cfg, flags, positional, repeated);
+    case 'failover':
+      return cmdFailover(cfg, flags, positional);
     case 'pending':
       return cmdPending(cfg, flags, positional);
     case 'approve':
