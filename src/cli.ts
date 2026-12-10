@@ -24,6 +24,7 @@ import { listModels, renderTable } from './models.js';
 import { appendEvent, readCursor, readEvents, writeCursor } from './runs.js';
 import { isUp, logFile, readState, startServer, stopServer } from './server.js';
 import type { Session, SessionInfo, TodoItem } from './types.js';
+import { VERSION } from './version.js';
 
 const HELP = `opencode-bridge — run opencode as a supervised subagent
 
@@ -790,12 +791,12 @@ async function cmdDoctor(cfg: OcxConfig, flags: ParsedArgs['flags']): Promise<nu
 async function main(argv: string[]): Promise<number> {
   const { command, positional, flags } = parseArgs(argv);
 
-  if (!command || command === 'help' || flags.help) {
-    console.log(HELP);
+  if (flags.version || command === 'version') {
+    console.log(`opencode-bridge ${VERSION}`);
     return 0;
   }
-  if (command === 'version' || flags.version) {
-    console.log('opencode-bridge 0.1.0');
+  if (!command || command === 'help' || flags.help) {
+    console.log(HELP);
     return 0;
   }
 

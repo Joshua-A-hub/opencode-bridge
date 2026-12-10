@@ -22,6 +22,7 @@ import { listModels } from './models.js';
 import { appendEvent, readCursor, readEvents, writeCursor } from './runs.js';
 import { isUp, startServer } from './server.js';
 import type { Session, SessionInfo } from './types.js';
+import { VERSION } from './version.js';
 
 /**
  * MCP surface. Rules of the road:
@@ -434,7 +435,7 @@ export async function runMcpServer(): Promise<void> {
   const cfg = loadConfig(process.cwd());
 
   const server = new Server(
-    { name: 'opencode-bridge', version: '0.1.0' },
+    { name: 'opencode-bridge', version: VERSION },
     { capabilities: { tools: {} } },
   );
 
