@@ -29,7 +29,8 @@ Early, but the foundation is real and tested against opencode 1.19.3:
 - [ ] MCP server
 
 The design, the API surface it depends on and what was learned by running it live in
-[docs/DESIGN.md](docs/DESIGN.md).
+[docs/DESIGN.md](docs/DESIGN.md). A step-by-step manual test plan lives in
+[docs/TESTING.md](docs/TESTING.md).
 
 ## Install
 
