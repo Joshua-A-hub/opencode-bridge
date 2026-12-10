@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { resolve } from 'node:path';
-import { DEFAULTS, baseUrl, loadConfig, type OcxConfig } from './config.js';
+import { DEFAULT_PERMISSION, DEFAULTS, baseUrl, loadConfig, type OcxConfig } from './config.js';
 import { OcxClient } from './client.js';
 import { runDoctor } from './doctor.js';
 import { compactEvent, formatEvent, iterEvents, type CompactEvent } from './events.js';
@@ -21,6 +21,10 @@ Commands:
   models             list providers, models, context, cost and reasoning effort
   delegate "order"   hand work to opencode; returns a session id immediately
   watch <session>    what did it do? (--follow to stream until it stops)
+  pending [session]  permission requests waiting for an answer
+  approve <target>   allow a pending request (session id or permission id)
+  deny <target>      refuse a pending request
+  abort <session>    stop a session
   doctor             check opencode version and API compatibility
   help               show this help
 
@@ -34,6 +38,8 @@ Options:
   --agent <name>     opencode agent (default: build)
   --title <text>     session title
   --follow           with \`watch\`: stream live until idle, stall or timeout
+  --always           with \`approve\`: remember this pattern from now on
+  --message <text>   with \`deny\`: reason handed back to the model
   --timeout <s>      with \`watch --follow\`: give up after N seconds (default 600)
   --stall <s>        with \`watch --follow\`: call it stalled after N quiet seconds (default 180)
   --json             machine-readable output
@@ -219,11 +225,14 @@ async function cmdDelegate(
     typeof flags.variant === 'string' ? flags.variant : (cfg.defaultVariant || undefined);
   const title = typeof flags.title === 'string' ? flags.title : truncate(order, 60);
 
+  const permission =
+    cfg.permission && cfg.permission.length > 0 ? cfg.permission : DEFAULT_PERMISSION;
+
   const session = await client.createSession(
     {
       title,
       ...(agent ? { agent } : {}),
-      ...(cfg.permission && cfg.permission.length > 0 ? { permission: cfg.permission } : {}),
+      permission,
     },
     directory,
   );
@@ -365,6 +374,122 @@ async function cmdWatch(
   return finished && !sawError ? 0 : 2;
 }
 
+/**
+ * Permission endpoints are directory-scoped: replying without the right
+ * `directory` is a 404. The session knows its own directory, so it can be
+ * resolved from the id.
+ */
+async function resolveDirectory(
+  client: OcxClient,
+  target: string | undefined,
+  flags: ParsedArgs['flags'],
+): Promise<string | undefined> {
+  if (typeof flags.dir === 'string') return resolve(flags.dir);
+  if (target?.startsWith('ses')) {
+    try {
+      return (await client.request<Session>('GET', `/session/${target}`)).directory;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+async function cmdPending(
+  cfg: OcxConfig,
+  flags: ParsedArgs['flags'],
+  positional: string[],
+): Promise<number> {
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+  const target = positional[0];
+  const directory = await resolveDirectory(client, target, flags);
+
+  const all = await client.permissions(directory);
+  const list = target ? all.filter((item) => item.sessionID === target) : all;
+
+  out(flags, list, () => {
+    if (list.length === 0) {
+      console.log('no pending permissions');
+      return;
+    }
+    for (const item of list) {
+      console.log(`${item.id}  ${item.permission}  ${item.sessionID}`);
+      console.log(`   patterns ${JSON.stringify(item.patterns ?? [])}`);
+    }
+  });
+  return 0;
+}
+
+async function cmdReply(
+  kind: 'approve' | 'deny',
+  cfg: OcxConfig,
+  flags: ParsedArgs['flags'],
+  positional: string[],
+): Promise<number> {
+  const target = positional[0];
+  if (!target) {
+    console.error(`${kind} needs a session id (ses_...) or a permission id (per_...)`);
+    return 1;
+  }
+
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+  const directory = await resolveDirectory(client, target, flags);
+
+  const reply: 'once' | 'always' | 'reject' =
+    kind === 'deny' ? 'reject' : flags.always ? 'always' : 'once';
+
+  let ids: string[];
+  if (target.startsWith('per')) {
+    ids = [target];
+  } else {
+    const pending = (await client.permissions(directory)).filter(
+      (item) => item.sessionID === target,
+    );
+    ids = pending.map((item) => item.id);
+  }
+
+  if (ids.length === 0) {
+    console.error(
+      `no pending permission for ${target}${directory ? ` in ${directory}` : ''}`,
+    );
+    return 1;
+  }
+
+  const message = typeof flags.message === 'string' ? flags.message : undefined;
+  for (const id of ids) {
+    await client.replyPermission(id, reply, directory, message);
+  }
+
+  out(flags, { reply, replied: ids }, () => {
+    console.log(`${reply}: ${ids.join(', ')}`);
+  });
+  return 0;
+}
+
+async function cmdAbort(
+  cfg: OcxConfig,
+  flags: ParsedArgs['flags'],
+  positional: string[],
+): Promise<number> {
+  const sessionID = positional[0];
+  if (!sessionID) {
+    console.error('abort needs a session id');
+    return 1;
+  }
+
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+  const directory = await resolveDirectory(client, sessionID, flags);
+  await client.abort(sessionID, directory);
+
+  out(flags, { aborted: sessionID }, () => {
+    console.log(`aborted ${sessionID}`);
+  });
+  return 0;
+}
+
 /** Read-only commands may bootstrap the server; it is cheap and idempotent. */
 async function ensureServer(cfg: OcxConfig): Promise<void> {
   if (!(await isUp(cfg))) await startServer(cfg);
@@ -460,6 +585,14 @@ async function main(argv: string[]): Promise<number> {
       return cmdDelegate(cfg, flags, positional);
     case 'watch':
       return cmdWatch(cfg, flags, positional);
+    case 'pending':
+      return cmdPending(cfg, flags, positional);
+    case 'approve':
+      return cmdReply('approve', cfg, flags, positional);
+    case 'deny':
+      return cmdReply('deny', cfg, flags, positional);
+    case 'abort':
+      return cmdAbort(cfg, flags, positional);
     case 'doctor':
       return cmdDoctor(cfg, flags);
     default:

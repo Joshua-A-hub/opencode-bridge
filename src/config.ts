@@ -26,6 +26,20 @@ export const DEFAULTS = {
   hostname: '127.0.0.1',
 } as const;
 
+/**
+ * Applied to new sessions when the project does not define its own policy.
+ * Reads and edits run unattended; shell commands are gated, because that is
+ * where the damage lives.
+ */
+export const DEFAULT_PERMISSION: PermissionRule[] = [
+  { permission: 'read', pattern: '*', action: 'allow' },
+  { permission: 'grep', pattern: '*', action: 'allow' },
+  { permission: 'glob', pattern: '*', action: 'allow' },
+  { permission: 'list', pattern: '*', action: 'allow' },
+  { permission: 'edit', pattern: '*', action: 'allow' },
+  { permission: 'bash', pattern: '*', action: 'ask' },
+];
+
 export function baseUrl(cfg: Pick<OcxConfig, 'hostname' | 'port'>): string {
   return `http://${cfg.hostname}:${cfg.port}`;
 }

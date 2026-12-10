@@ -22,8 +22,9 @@ Early, but the foundation is real and tested against opencode 1.19.3:
 - [x] `doctor` — verifies the opencode API surface before you rely on it
 - [x] `models` — catalog with context, cost and reasoning-effort variants
 - [x] `delegate` / `watch` — hand off work and follow it, with stall detection
-- [ ] `pending` / `approve` / `deny` — permission gate
-- [ ] `diff` / `report` / `abort`
+- [x] `pending` / `approve` / `deny` — permission gate
+- [x] `abort` — stop a session
+- [ ] `diff` / `report`
 - [ ] MCP server
 
 The design and the reasoning behind it live in [PLAN.md](PLAN.md).
@@ -81,6 +82,32 @@ trace:
 A model call can hang with no error at all — the session just stays `busy`. That is why
 `watch --follow` has a `--stall` budget: after that many quiet seconds it reports `STALLED`
 instead of waiting forever. Exit codes: `0` reached idle, `2` did not.
+
+### Permissions
+
+Every session gets a safe ruleset: reads, searches and edits run unattended, **shell commands
+ask first**. When opencode asks, the session blocks until someone answers — it does not time out
+on its own.
+
+```bash
+ocbridge pending <session>                              # what is it waiting for?
+ocbridge approve <session>                              # allow once
+ocbridge approve <session> --always                     # allow this pattern from now on
+ocbridge deny <session> --message "not in this repo"    # refuse, with a reason
+```
+
+The reason is handed back to the model, which adapts instead of giving up:
+
+```
+03:21:24 ASK     bash ["echo esto-debe-negarse"] id=per_...
+03:21:35 tool    bash (error)
+03:21:38 text    El comando fue bloqueado por permisos (no se ejecutó).
+03:21:38 idle    session finished
+```
+
+Custom policy goes in `.ocx.json` as `permission`: an array of
+`{ "permission": "bash", "pattern": "git *", "action": "allow" }` where action is
+`allow`, `ask` or `deny`.
 
 Optional server password:
 
