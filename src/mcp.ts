@@ -19,6 +19,7 @@ import {
   writeBaseline,
 } from './git.js';
 import { listModels } from './models.js';
+import { AGENT_INSTRUCTIONS } from './instructions.js';
 import { appendEvent, readCursor, readEvents, writeCursor } from './runs.js';
 import { isUp, startServer } from './server.js';
 import type { Session, SessionInfo } from './types.js';
@@ -450,7 +451,7 @@ export async function runMcpServer(): Promise<void> {
 
   const server = new Server(
     { name: 'opencode-bridge', version: VERSION },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: {} }, instructions: AGENT_INSTRUCTIONS },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
