@@ -11,6 +11,7 @@ import {
 import { OcxClient } from './client.js';
 import { runDoctor } from './doctor.js';
 import { compactEvent, formatEvent, iterEvents, type CompactEvent } from './events.js';
+import { buildDigest, formatDigest } from './digest.js';
 import {
   captureBaseline,
   changesSinceBaseline,
@@ -38,6 +39,7 @@ Commands:
   models             list providers, models, context, cost and reasoning effort
   delegate "order"   hand work to opencode; returns a session id immediately
   watch <session>    what did it do? (--follow to stream until it stops)
+  progress <session> one-line progress snapshot (state, tools, files, cost)
   pending [session]  permission requests waiting for an answer
   approve <target>   allow a pending request (session id or permission id)
   deny <target>      refuse a pending request
@@ -63,6 +65,7 @@ Options:
   --message <text>   with \`deny\`: reason handed back to the model
   --timeout <s>      with \`watch --follow\`: give up after N seconds (default 600)
   --stall <s>        with \`watch --follow\`: call it stalled after N quiet seconds (default 180)
+  --heartbeat <s>    with \`watch --follow\`: print a progress digest every N seconds
   --json             machine-readable output
   --wait <ms>        how long to wait for the server to boot (default 20000)
 
@@ -347,6 +350,27 @@ async function cmdWatch(
 
   const timeoutMs = Number(flags.timeout ?? 600) * 1000;
   const stallMs = Number(flags.stall ?? 180) * 1000;
+
+  // Heartbeat: reports progress without interrupting the session. It must
+  // never touch `lastActivity`, or a hung model would look alive forever.
+  const heartbeatSec = Number(flags.heartbeat ?? 0);
+  let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  if (Number.isFinite(heartbeatSec) && heartbeatSec > 0) {
+    heartbeatTimer = setInterval(() => {
+      if (finished) return;
+      void buildDigest(client, sessionID, {
+        ...(directory ? { dir: directory } : {}),
+        stallMs,
+      })
+        .then((digest) => {
+          console.log(`[${new Date().toTimeString().slice(0, 5)}] ${formatDigest(digest)}`);
+        })
+        .catch(() => {
+          /* a missed heartbeat must not kill the watch */
+        });
+    }, heartbeatSec * 1000);
+  }
+
   const controller = new AbortController();
   const deadline = Date.now() + timeoutMs;
 
@@ -407,6 +431,7 @@ async function cmdWatch(
   } finally {
     clearInterval(stallTimer);
     clearTimeout(timeoutTimer);
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
   }
 
   if (!finished) {
@@ -733,6 +758,33 @@ async function cmdMcp(): Promise<number> {
   return 0;
 }
 
+async function cmdProgress(
+  cfg: OcxConfig,
+  flags: ParsedArgs['flags'],
+  positional: string[],
+): Promise<number> {
+  const sessionID = positional[0];
+  if (!sessionID) {
+    console.error('progress needs a session id');
+    return 1;
+  }
+
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+  const directory = typeof flags.dir === 'string' ? resolve(flags.dir) : undefined;
+  const stallMs = Number(flags.stall ?? 180) * 1000;
+
+  const digest = await buildDigest(client, sessionID, {
+    ...(directory ? { dir: directory } : {}),
+    stallMs,
+  });
+
+  out(flags, digest, () => {
+    console.log(formatDigest(digest));
+  });
+  return 0;
+}
+
 /** Read-only commands may bootstrap the server; it is cheap and idempotent. */
 async function ensureServer(cfg: OcxConfig): Promise<void> {
   if (!(await isUp(cfg))) await startServer(cfg);
@@ -828,6 +880,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdDelegate(cfg, flags, positional);
     case 'watch':
       return cmdWatch(cfg, flags, positional);
+    case 'progress':
+      return cmdProgress(cfg, flags, positional);
     case 'pending':
       return cmdPending(cfg, flags, positional);
     case 'approve':

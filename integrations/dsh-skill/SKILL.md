@@ -56,8 +56,18 @@ ocbridge_models → user picks model + effort → ocbridge_delegate
 2. **Delegate.** `ocbridge_delegate` with an explicit `dir` (never a home
    directory), plus the chosen `model` and `variant`. Returns a `sessionID`
    immediately: the work happens in opencode's process, not in your turn.
-3. **Supervise.** `ocbridge_watch` with `follow=true`. Report milestones —
-   tools used, final text, cost — not every event.
+3. **Supervise.** `ocbridge_watch` with `follow=true`, in slices of at most
+   **240 seconds**. Between slices call `ocbridge_progress` and send the user one
+   short line, then keep going.
+
+   ```
+   [14:32] trabajando 6m41s · 11 herramientas · última: bash npm test
+           2 archivos (+38/-4) · $0
+   ```
+
+   Rules: never more than 5 minutes without an update; a heartbeat never
+   interrupts the work; if the slice ends in `WAITING`, stop reporting and ask;
+   the heartbeat never replaces the final report.
 4. **Permissions.** Classify the exact command (see the table above), then
    `ocbridge_permission`. Report what you approved and why.
 5. **Review.** `ocbridge_diff` (git-attributed changes) and `ocbridge_report`

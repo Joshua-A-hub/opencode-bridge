@@ -1,0 +1,167 @@
+import type { OcxClient } from './client.js';
+import { changesSinceBaseline, isGitRepo, readBaseline } from './git.js';
+import { readEvents } from './runs.js';
+import type { SessionInfo } from './types.js';
+
+export type DigestState = 'idle' | 'busy' | 'waiting' | 'stalled';
+
+export interface Digest {
+  sessionID: string;
+  state: DigestState;
+  elapsedMs: number;
+  /** Time since the last real event; silence, not progress. */
+  quietMs: number;
+  model: string | null;
+  variant: string | null;
+  tools: number;
+  lastTool: string | null;
+  files: number;
+  additions: number;
+  deletions: number;
+  cost: number;
+  tokens: number;
+  pendingPermission: string | null;
+}
+
+export interface DigestOptions {
+  /** Overrides the session directory used for git attribution. */
+  dir?: string;
+  /** Silence after which a busy session is considered stalled. */
+  stallMs?: number;
+  now?: number;
+}
+
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return 'unknown';
+  const seconds = Math.round(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  if (hours > 0) return `${hours}h ${minutes % 60}m`;
+  if (minutes > 0) return `${minutes}m ${seconds % 60}s`;
+  return `${seconds}s`;
+}
+
+/**
+ * A compact progress snapshot, built from evidence rather than from the
+ * agent's own narrative: the run log for activity, the API for cost, git for
+ * what actually changed.
+ */
+export async function buildDigest(
+  client: OcxClient,
+  sessionID: string,
+  options: DigestOptions = {},
+): Promise<Digest> {
+  const now = options.now ?? Date.now();
+
+  let session: SessionInfo | null = null;
+  try {
+    session = await client.request<SessionInfo>('GET', `/session/${sessionID}`);
+  } catch {
+    /* the log may still have enough to say something useful */
+  }
+
+  const directory = options.dir ?? session?.directory;
+  const { events } = readEvents(sessionID, 0);
+
+  const toolEvents = events.filter((event) => event.type === 'tool');
+  const lastToolEvent = [...toolEvents].reverse().find((event) => event.type === 'tool');
+  const lastToolTitle = lastToolEvent?.detail?.title ?? lastToolEvent?.detail?.tool;
+  const lastEvent = events[events.length - 1];
+
+  const createdAt = session?.time?.created ?? now;
+  const updatedAt = session?.time?.updated ?? createdAt;
+  const quietBase = lastEvent ? Date.parse(lastEvent.at) : updatedAt;
+  const quietMs = Number.isFinite(quietBase) ? Math.max(0, now - quietBase) : 0;
+  const elapsedMs = Math.max(0, now - createdAt);
+
+  let pendingPermission: string | null = null;
+  if (directory) {
+    try {
+      const pending = (await client.permissions(directory)).filter(
+        (item) => item.sessionID === sessionID,
+      );
+      if (pending[0]) pendingPermission = pending[0].id;
+    } catch {
+      /* permissions are a nicety */
+    }
+  }
+
+  let busy = false;
+  try {
+    const statuses = await client.request<Record<string, unknown>>('GET', '/session/status');
+    busy = Object.prototype.hasOwnProperty.call(statuses, sessionID);
+  } catch {
+    /* status is a nicety */
+  }
+
+  const stallMs = options.stallMs ?? 180_000;
+  const state: DigestState = pendingPermission
+    ? 'waiting'
+    : busy
+      ? quietMs > stallMs
+        ? 'stalled'
+        : 'busy'
+      : 'idle';
+
+  let files = 0;
+  let additions = 0;
+  let deletions = 0;
+  if (directory && isGitRepo(directory)) {
+    const changed = changesSinceBaseline(directory, readBaseline(sessionID)).filter(
+      (file) => !file.preexisting,
+    );
+    files = changed.length;
+    additions = changed.reduce((sum, file) => sum + file.additions, 0);
+    deletions = changed.reduce((sum, file) => sum + file.deletions, 0);
+  }
+
+  const tokens = session?.tokens;
+  const totalTokens = tokens ? tokens.input + tokens.output + tokens.reasoning : 0;
+
+  return {
+    sessionID,
+    state,
+    elapsedMs,
+    quietMs,
+    model: session?.model ? `${session.model.providerID}/${session.model.id}` : null,
+    variant: session?.model?.variant ?? null,
+    tools: toolEvents.length,
+    lastTool: lastToolTitle ? String(lastToolTitle) : null,
+    files,
+    additions,
+    deletions,
+    cost: session?.cost ?? 0,
+    tokens: totalTokens,
+    pendingPermission,
+  };
+}
+
+const STATE_LABEL: Record<DigestState, string> = {
+  idle: 'terminada',
+  busy: 'trabajando',
+  waiting: 'ESPERANDO PERMISO',
+  stalled: 'SIN RESPUESTA',
+};
+
+export function formatDigest(digest: Digest): string {
+  const head = [
+    `${STATE_LABEL[digest.state]} ${formatDuration(digest.elapsedMs)}`,
+    `${digest.tools} herramienta(s)`,
+    digest.lastTool ? `última: ${digest.lastTool}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const tail = [
+    `${digest.files} archivo(s) (+${digest.additions}/-${digest.deletions})`,
+    `$${digest.cost}`,
+  ];
+
+  if (digest.state === 'waiting' && digest.pendingPermission) {
+    tail.push(`permiso ${digest.pendingPermission} sin responder`);
+  } else if (digest.state === 'stalled') {
+    tail.push(`sin actividad hace ${formatDuration(digest.quietMs)}`);
+  }
+
+  return `${digest.sessionID.slice(0, 12)}… · ${head}\n  ${tail.join(' · ')}`;
+}

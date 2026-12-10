@@ -11,7 +11,7 @@ export const AGENT_INSTRUCTIONS = `opencode-bridge gives you a local opencode co
 Workflow:
 1. ocbridge_models: show the user 2-3 options with cost and context, and ask which model AND which effort (variant) before delegating. ocbridge_delegate rejects calls without an explicit model: the choice belongs to the user, not to you.
 2. ocbridge_delegate: always pass dir explicitly (never a home directory), plus the chosen model and variant. It returns a session id immediately.
-3. ocbridge_watch with follow=true: report progress as milestones, not event by event.
+3. Supervise in slices of at most 4 minutes: call ocbridge_watch with follow=true and timeoutSec<=240. Between slices, send the user one short line built from ocbridge_progress (state, time, tools, files, cost) and keep going. Never let more than 5 minutes pass without an update, and never let a heartbeat interrupt the work. If a slice ends in WAITING, stop reporting and ask.
 4. Permissions: you decide the routine ones, the user decides the risky ones. Classify the exact command text before acting:
    - APPROVE YOURSELF when it is a single read-only or verification command with no shell chaining: node --check, node --version, git status/diff/log/show, ls/dir, cat/Get-Content, Test-Path, Select-String.
    - ASK THE USER when it writes or deletes anything, installs or publishes, touches the network, changes git history, or contains shell chaining (; | && > $() or backticks) or more than one command.

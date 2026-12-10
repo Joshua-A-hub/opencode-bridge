@@ -9,6 +9,7 @@ import {
 import { DEFAULT_PERMISSION, SHELL_HINT, loadConfig, type OcxConfig } from './config.js';
 import { OcxClient } from './client.js';
 import { compactEvent, iterEvents, type CompactEvent } from './events.js';
+import { buildDigest, formatDigest } from './digest.js';
 import {
   captureBaseline,
   changesSinceBaseline,
@@ -201,6 +202,17 @@ const TOOLS = [
     },
   },
   {
+    name: 'ocbridge_progress',
+    description:
+      'One-line progress snapshot for a session: state, elapsed time, tools used, files changed, cost and any pending permission. Cheap enough to call every few minutes while reporting to the user.',
+    inputSchema: {
+      type: 'object',
+      properties: { sessionID: { type: 'string' }, dir: { type: 'string' } },
+      required: ['sessionID'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'ocbridge_pending',
     description: 'List permission requests waiting for an answer.',
     inputSchema: {
@@ -354,6 +366,14 @@ async function handle(
       const stallMs = Number(args.stallSec ?? 60) * 1000;
       const result = await collectEvents(cfg, client, sessionID, timeoutMs, stallMs);
       return text({ sessionID, ...result });
+    }
+
+    case 'ocbridge_progress': {
+      const sessionID = optionalString(args, 'sessionID');
+      if (!sessionID) return failure('sessionID is required');
+      const dir = optionalString(args, 'dir');
+      const digest = await buildDigest(client, sessionID, { ...(dir ? { dir } : {}) });
+      return text({ digest, line: formatDigest(digest) });
     }
 
     case 'ocbridge_pending': {
