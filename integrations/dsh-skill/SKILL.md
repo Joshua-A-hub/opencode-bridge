@@ -1,5 +1,5 @@
 ---
-name: opencode-bridge
+name: orquestar-opencode
 description: >
   Orquesta opencode como subagente mediante el servidor MCP "opencode-bridge"
   (herramientas ocbridge_*). Usala cuando el usuario pida delegar trabajo a
@@ -9,10 +9,11 @@ description: >
 version: 1.0.0
 ---
 
-# opencode-bridge
+# Orquestar opencode
 
 opencode es un agente de código local. Este puente lo convierte en **subagente
-supervisado**: vos planificás, él ejecuta, vos controlás.
+supervisado**: vos planificás, él ejecuta, vos controlás. El servidor MCP se
+llama `opencode-bridge`; esta skill es el playbook para manejarlo.
 
 ## El ciclo
 
