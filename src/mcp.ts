@@ -78,6 +78,20 @@ async function collectEvents(
   let pendingPermission: string | undefined;
   let finished = false;
 
+  // A watcher joining after the permission event would otherwise see silence
+  // and call it a stall instead of a gate.
+  try {
+    const session = await client.request<Session>('GET', `/session/${sessionID}`);
+    if (session.directory) {
+      const pending = (await client.permissions(session.directory)).filter(
+        (item) => item.sessionID === sessionID,
+      );
+      if (pending[0]) pendingPermission = pending[0].id;
+    }
+  } catch {
+    /* the API is authoritative but not critical here */
+  }
+
   const stallTimer = setInterval(() => {
     if (Date.now() - lastActivity > stallMs) controller.abort();
   }, 2000);

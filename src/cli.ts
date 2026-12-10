@@ -356,6 +356,19 @@ async function cmdWatch(
   let lastStatus: string | undefined;
   let pendingPermission: string | undefined;
 
+  // Seed from the API: a watcher that joins after the permission event has
+  // already fired would otherwise call a blocked session "stalled".
+  if (directory) {
+    try {
+      const pending = (await client.permissions(directory)).filter(
+        (item) => item.sessionID === sessionID,
+      );
+      if (pending[0]) pendingPermission = pending[0].id;
+    } catch {
+      /* a stale seed is harmless */
+    }
+  }
+
   // A hung model call looks exactly like a thinking one. This timer is the
   // only way to tell them apart.
   const stallTimer = setInterval(() => {

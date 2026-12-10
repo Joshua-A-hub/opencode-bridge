@@ -158,7 +158,8 @@ export function commitAll(dir: string, message: string): boolean {
   }
 }
 
-export function captureBaseline(dir: string): GitBaseline {  const isRepo = isGitRepo(dir);
+export function captureBaseline(dir: string): GitBaseline {
+  const isRepo = isGitRepo(dir);
   return {
     at: new Date().toISOString(),
     isRepo,
@@ -190,21 +191,55 @@ export interface ChangedFile {
   preexisting: boolean;
 }
 
-export function changesSinceBaseline(dir: string, baseline: GitBaseline | null): ChangedFile[] {
-  const current = statusEntries(dir);
-  const stats = numStat(dir);
-  const known = new Set(baseline?.dirty ?? []);
+function numStatSince(dir: string, sha: string): Map<string, NumStat> {
+  const prefix = subtreePrefix(dir);
+  const map = new Map<string, NumStat>();
+  let out: string;
+  try {
+    out = git(dir, ['diff', sha, '--numstat', '--', '.']);
+  } catch {
+    return map;
+  }
+  for (const line of out.split('\n').filter(Boolean)) {
+    const [added, removed, path] = line.split('\t');
+    if (!path) continue;
+    const rel = stripPrefix(path, prefix);
+    map.set(rel, { path: rel, additions: Number(added) || 0, deletions: Number(removed) || 0 });
+  }
+  return map;
+}
 
-  return current
-    .map((entry) => {
-      const stat = stats.get(entry.path);
-      return {
-        path: entry.path,
-        status: entry.status,
-        additions: stat?.additions ?? 0,
-        deletions: stat?.deletions ?? 0,
-        preexisting: known.has(entry.path),
-      };
-    })
-    .sort((a, b) => Number(a.preexisting) - Number(b.preexisting) || a.path.localeCompare(b.path));
+export function changesSinceBaseline(dir: string, baseline: GitBaseline | null): ChangedFile[] {
+  const known = new Set(baseline?.dirty ?? []);
+  const files = new Map<string, ChangedFile>();
+
+  // Diff against the baseline commit, not just the working tree: a later
+  // `delegate --snapshot` commits the previous session's work, and comparing
+  // against the index alone would then report "no changes" for real edits.
+  const tracked = baseline?.head ? numStatSince(dir, baseline.head) : numStat(dir);
+  for (const [path, stat] of tracked) {
+    files.set(path, {
+      path,
+      status: 'M',
+      additions: stat.additions,
+      deletions: stat.deletions,
+      preexisting: known.has(path),
+    });
+  }
+
+  // Untracked files never show up in a diff.
+  for (const entry of statusEntries(dir)) {
+    if (files.has(entry.path) || entry.status !== '??') continue;
+    files.set(entry.path, {
+      path: entry.path,
+      status: '??',
+      additions: 0,
+      deletions: 0,
+      preexisting: known.has(entry.path),
+    });
+  }
+
+  return [...files.values()].sort(
+    (a, b) => Number(a.preexisting) - Number(b.preexisting) || a.path.localeCompare(b.path),
+  );
 }
