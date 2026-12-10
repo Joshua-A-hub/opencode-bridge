@@ -43,9 +43,14 @@ export async function listModels(client: OcxClient): Promise<ModelRow[]> {
     }
   }
 
-  return rows.sort(
-    (a, b) => a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model),
-  );
+  // Free first, then the largest context: the ordering a person actually
+  // wants when choosing, and the opposite of "whatever the provider charges
+  // the most for".
+  return rows.sort((a, b) => {
+    const aFree = a.costInput === 0 && a.costOutput === 0 ? 0 : 1;
+    const bFree = b.costInput === 0 && b.costOutput === 0 ? 0 : 1;
+    return aFree - bFree || b.context - a.context || a.id.localeCompare(b.id);
+  });
 }
 
 export function formatContext(tokens: number): string {

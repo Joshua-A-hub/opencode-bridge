@@ -4,7 +4,7 @@ import { readEvents } from './runs.js';
 import { filterByScope, readScope } from './scope.js';
 import type { SessionInfo } from './types.js';
 
-export type DigestState = 'idle' | 'busy' | 'waiting' | 'stalled';
+export type DigestState = 'starting' | 'idle' | 'busy' | 'waiting' | 'stalled';
 
 export interface Digest {
   sessionID: string;
@@ -76,6 +76,12 @@ export async function buildDigest(
   // the log when the request fails.
   let toolCount = toolEvents.length;
   let lastToolTitleOverride: string | null = null;
+  // The status endpoint reports {} while a session is generating, so it cannot
+  // answer "is it still working". The message stream can: the last message is
+  // `user` while queued, and `assistant` without `time.completed` while the
+  // model is still producing.
+  let lastRole: string | undefined;
+  let lastCompleted: number | undefined;
   try {
     const messages = await client.request<{ parts?: { type?: string; tool?: string; state?: { title?: string } }[] }[]>(
       'GET',
@@ -84,6 +90,11 @@ export async function buildDigest(
     const toolParts = messages.flatMap((message) =>
       (message.parts ?? []).filter((part) => part.type === 'tool'),
     );
+    const lastMessage = messages[messages.length - 1] as
+      | { info?: { role?: string; time?: { completed?: number } }; parts?: unknown[] }
+      | undefined;
+    lastRole = lastMessage?.info?.role;
+    lastCompleted = lastMessage?.info?.time?.completed;
     toolCount = toolParts.length;
     const last = toolParts[toolParts.length - 1];
     if (last) {
@@ -111,22 +122,18 @@ export async function buildDigest(
     }
   }
 
-  let busy = false;
-  try {
-    const statuses = await client.request<Record<string, unknown>>('GET', '/session/status');
-    busy = Object.prototype.hasOwnProperty.call(statuses, sessionID);
-  } catch {
-    /* status is a nicety */
-  }
-
   const stallMs = options.stallMs ?? 180_000;
-  const state: DigestState = pendingPermission
-    ? 'waiting'
-    : busy
-      ? quietMs > stallMs
-        ? 'stalled'
-        : 'busy'
-      : 'idle';
+  let state: DigestState;
+  if (pendingPermission) {
+    state = 'waiting';
+  } else if (lastRole === undefined || lastRole === 'user') {
+    // Queued: the prompt is recorded but the model has not started answering.
+    state = 'starting';
+  } else if (lastCompleted === undefined) {
+    state = quietMs > stallMs ? 'stalled' : 'busy';
+  } else {
+    state = 'idle';
+  }
 
   let files = 0;
   let additions = 0;
@@ -169,6 +176,7 @@ export async function buildDigest(
 }
 
 const STATE_LABEL: Record<DigestState, string> = {
+  starting: 'iniciando',
   idle: 'terminada',
   busy: 'trabajando',
   waiting: 'ESPERANDO PERMISO',
@@ -177,6 +185,7 @@ const STATE_LABEL: Record<DigestState, string> = {
 
 export interface DigestsSummary {
   total: number;
+  starting: number;
   busy: number;
   idle: number;
   waiting: number;
@@ -188,6 +197,7 @@ export interface DigestsSummary {
 export function summarizeDigests(digests: Digest[]): DigestsSummary {
   const summary: DigestsSummary = {
     total: digests.length,
+    starting: 0,
     busy: 0,
     idle: 0,
     waiting: 0,

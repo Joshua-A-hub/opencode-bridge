@@ -50,15 +50,17 @@ ocbridge_models → user picks model + effort → ocbridge_delegate
    → ocbridge_diff + ocbridge_report
 ```
 
-1. **Models.** `ocbridge_models`. Show context, cost and the `variants` list —
-   those strings are the only valid `variant` values. An empty list means the
-   model has no effort setting.
+1. **Models.** `ocbridge_models` returns every model already ordered free-first
+   and by descending context. Show the **full list** with context and cost;
+   mention paid models only if the user asks. Those strings in `variants` are
+   the only valid `variant` values; an empty list means no effort setting.
 2. **Delegate.** `ocbridge_delegate` with an explicit `dir` (never a home
    directory), plus the chosen `model` and `variant`. Returns a `sessionID`
    immediately: the work happens in opencode's process, not in your turn.
-3. **Supervise.** `ocbridge_watch` with `follow=true`, in slices of at most
-   **240 seconds**. Between slices call `ocbridge_progress` and send the user one
-   short line, then keep going.
+3. **Supervise.** `ocbridge_watch` with `follow=true` in slices of about **60
+   seconds**. MCP clients cut longer calls on their own transport timeout; that
+   is **not** a `STALLED` and the session keeps working. Between slices call
+   `ocbridge_progress` or `ocbridge_watch_many` and send one short line.
 
    ```
    [14:32] trabajando 6m41s · 11 herramientas · última: bash npm test
@@ -174,6 +176,7 @@ signals that the loop is not converging and a human is needed.
   session. It is not opencode's work.
 - **`STALLED`** means the model call hung (free-tier models do this often). It
   is not slowness: call `ocbridge_abort` and say so. Retry with another model.
+- **`starting`** means queued but not started yet. Never report it as finished.
 - **`WAITING`** means it needs an answer. `ocbridge_pending <session>`, then
   `ocbridge_permission`.
 - Always delegate into **a git repository**. Without git there is no `diff` and

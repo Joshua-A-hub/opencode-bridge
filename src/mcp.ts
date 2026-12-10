@@ -204,7 +204,7 @@ const TOOLS = [
       properties: {
         sessionID: { type: 'string' },
         follow: { type: 'boolean' },
-        timeoutSec: { type: 'number', description: 'follow only, default 120' },
+        timeoutSec: { type: 'number', description: 'follow only, default 60, capped at 180' },
         stallSec: { type: 'number', description: 'follow only, default 60' },
       },
       required: ['sessionID'],
@@ -457,7 +457,11 @@ async function handle(
         return text({ sessionID, events, exhausted: true });
       }
 
-      const timeoutMs = Number(args.timeoutSec ?? 120) * 1000;
+      const rawTimeout = Number(args.timeoutSec ?? 60);
+      // MCP clients cut long-running tool calls on their own transport timeout,
+      // well before our slice would end. Staying short is what keeps a follow
+      // from dying with "Request timed out" while the session keeps working.
+      const timeoutMs = Math.min(Math.max(rawTimeout, 10), 180) * 1000;
       const stallMs = Number(args.stallSec ?? 60) * 1000;
       const result = await collectEvents(cfg, client, sessionID, timeoutMs, stallMs);
       return text({ sessionID, ...result });

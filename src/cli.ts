@@ -1030,8 +1030,8 @@ async function cmdWatchMany(
     console.log(formatDigestRows(digests));
     console.log('');
     console.log(
-      `${summary.total} sesión(es): ${summary.busy} trabajando, ${summary.idle} terminadas, ` +
-        `${summary.waiting} esperando permiso, ${summary.stalled} sin respuesta · $${summary.cost}`,
+      `${summary.total} sesión(es): ${summary.starting} iniciando, ${summary.busy} trabajando, ` +
+        `${summary.idle} terminadas, ${summary.waiting} esperando permiso, ${summary.stalled} sin respuesta · $${summary.cost}`,
     );
   });
   return 0;
