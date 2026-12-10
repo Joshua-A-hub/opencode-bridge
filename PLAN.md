@@ -2,7 +2,8 @@
 
 > Ejecuta opencode como subagente desde cualquier agente de IA (Claude Code, Cursor, DSH, o el que venga).
 
-**Estado:** diseño. Nada de código todavía.
+**Estado:** Fases 0 y 1 implementadas y probadas (`serve`, `stop`, `status`, `models`, `doctor`).
+Delegación y permisos en curso.
 **Base técnica:** verificada contra opencode 1.19.3 en esta máquina, no contra documentación.
 
 ---

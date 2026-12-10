@@ -2,6 +2,7 @@
 import { DEFAULTS, baseUrl, loadConfig, type OcxConfig } from './config.js';
 import { OcxClient } from './client.js';
 import { runDoctor } from './doctor.js';
+import { listModels, renderTable } from './models.js';
 import { isUp, logFile, readState, startServer, stopServer } from './server.js';
 
 const HELP = `opencode-bridge — run opencode as a supervised subagent
@@ -13,12 +14,14 @@ Commands:
   serve              start the opencode server (reuses one already running)
   stop               stop the server
   status             show whether it is running, its version and sessions
+  models             list providers, models, context, cost and reasoning effort
   doctor             check opencode version and API compatibility
   help               show this help
 
 Options:
   --port <n>         server port (default ${DEFAULTS.port})
   --password <pw>    basic auth password (or OPENCODE_SERVER_PASSWORD)
+  --provider <id>    with \`models\`: only show this provider
   --json             machine-readable output
   --wait <ms>        how long to wait for the server to boot (default 20000)
 
@@ -167,6 +170,37 @@ async function cmdStatus(cfg: OcxConfig, flags: ParsedArgs['flags']): Promise<nu
   return 0;
 }
 
+/** Read-only commands may bootstrap the server; it is cheap and idempotent. */
+async function ensureServer(cfg: OcxConfig): Promise<void> {
+  if (!(await isUp(cfg))) await startServer(cfg);
+}
+
+async function cmdModels(cfg: OcxConfig, flags: ParsedArgs['flags']): Promise<number> {
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+  const providerFilter = typeof flags.provider === 'string' ? flags.provider : undefined;
+
+  let rows = await listModels(client);
+  if (providerFilter) rows = rows.filter((row) => row.provider === providerFilter);
+
+  if (rows.length === 0) {
+    console.error(
+      providerFilter
+        ? `No models found for provider "${providerFilter}".`
+        : 'No models available. Is any provider authenticated? Try: opencode providers login',
+    );
+    return 1;
+  }
+
+  out(flags, rows, () => {
+    console.log(renderTable(rows));
+    const providers = new Set(rows.map((row) => row.provider)).size;
+    console.log('');
+    console.log(`${rows.length} model(s) across ${providers} provider(s)`);
+  });
+  return 0;
+}
+
 async function cmdDoctor(cfg: OcxConfig, flags: ParsedArgs['flags']): Promise<number> {
   const report = await runDoctor(cfg);
 
@@ -225,6 +259,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdStop(cfg, flags);
     case 'status':
       return cmdStatus(cfg, flags);
+    case 'models':
+      return cmdModels(cfg, flags);
     case 'doctor':
       return cmdDoctor(cfg, flags);
     default:

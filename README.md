@@ -20,7 +20,7 @@ Early, but the foundation is real and tested against opencode 1.19.3:
 - [x] `stop` — clean shutdown with signal fallback
 - [x] `status` — health, version, live sessions
 - [x] `doctor` — verifies the opencode API surface before you rely on it
-- [ ] `models` — catalog with reasoning-effort variants
+- [x] `models` — catalog with context, cost and reasoning-effort variants
 - [ ] `delegate` / `watch` — hand off work and follow it
 - [ ] `pending` / `approve` / `deny` — permission gate
 - [ ] `diff` / `report` / `abort`
@@ -48,6 +48,8 @@ Requires Node 20+ and [opencode](https://opencode.ai) installed and authenticate
 ```bash
 ocbridge serve          # start the opencode server (no-op if already running)
 ocbridge status         # is it up? which version? how many sessions?
+ocbridge models         # what can I run? context, cost and effort presets
+ocbridge models --json  # same, for an agent to present as options
 ocbridge doctor         # does this opencode version still expose what we need?
 ocbridge stop
 ```
