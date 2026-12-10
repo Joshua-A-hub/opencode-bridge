@@ -1,0 +1,36 @@
+{
+  "name": "opencode-bridge",
+  "version": "0.1.0",
+  "description": "Run opencode as a supervised subagent from any AI agent. CLI + MCP bridge with permission control, live logs and cost reports.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "ocbridge": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "node --experimental-strip-types src/cli.ts",
+    "prepare": "npm run build"
+  },
+  "keywords": [
+    "opencode",
+    "mcp",
+    "model-context-protocol",
+    "ai-agents",
+    "orchestration",
+    "subagent",
+    "coding-agent"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}
