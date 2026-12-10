@@ -54,6 +54,31 @@ export interface Session {
   time?: { created: number; updated?: number };
 }
 
+export interface TokenUsage {
+  input: number;
+  output: number;
+  reasoning: number;
+  cache?: { read: number; write: number };
+}
+
+/** Session as returned by `GET /session/{id}`, richer than the list entry. */
+export interface SessionInfo extends Session {
+  summary?: { additions: number; deletions: number; files: number };
+  cost?: number;
+  tokens?: TokenUsage;
+  model?: { id: string; providerID: string; variant?: string };
+  agent?: string;
+  version?: string;
+  permission?: PermissionRule[];
+}
+
+export interface TodoItem {
+  id?: string;
+  content?: string;
+  status?: string;
+  priority?: string;
+}
+
 export type PermissionAction = 'allow' | 'deny' | 'ask';
 
 export interface PermissionRule {

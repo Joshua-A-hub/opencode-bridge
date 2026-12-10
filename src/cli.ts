@@ -4,10 +4,17 @@ import { DEFAULT_PERMISSION, DEFAULTS, baseUrl, loadConfig, type OcxConfig } fro
 import { OcxClient } from './client.js';
 import { runDoctor } from './doctor.js';
 import { compactEvent, formatEvent, iterEvents, type CompactEvent } from './events.js';
+import {
+  captureBaseline,
+  changesSinceBaseline,
+  isGitRepo,
+  readBaseline,
+  writeBaseline,
+} from './git.js';
 import { listModels, renderTable } from './models.js';
 import { appendEvent, readCursor, readEvents, writeCursor } from './runs.js';
 import { isUp, logFile, readState, startServer, stopServer } from './server.js';
-import type { Session } from './types.js';
+import type { Session, SessionInfo, TodoItem } from './types.js';
 
 const HELP = `opencode-bridge — run opencode as a supervised subagent
 
@@ -25,6 +32,8 @@ Commands:
   approve <target>   allow a pending request (session id or permission id)
   deny <target>      refuse a pending request
   abort <session>    stop a session
+  diff <session>     what files did it change (git-attributed)
+  report <session>   model, effort, duration, tokens, cost and changes
   doctor             check opencode version and API compatibility
   help               show this help
 
@@ -237,6 +246,9 @@ async function cmdDelegate(
     directory,
   );
 
+  // Record what was already dirty so later attribution is honest.
+  writeBaseline(session.id, captureBaseline(directory));
+
   await client.promptAsync(
     session.id,
     {
@@ -316,6 +328,7 @@ async function cmdWatch(
   let finished = false;
   let sawError = false;
   let lastStatus: string | undefined;
+  let pendingPermission: string | undefined;
 
   // A hung model call looks exactly like a thinking one. This timer is the
   // only way to tell them apart.
@@ -340,6 +353,9 @@ async function cmdWatch(
       if (flags.json) console.log(JSON.stringify(event));
       else console.log(formatEvent(event));
 
+      if (event.type === 'permission') pendingPermission = String(event.detail?.id ?? '');
+      if (event.type === 'replied') pendingPermission = undefined;
+
       if (event.type === 'idle') {
         finished = true;
         break;
@@ -355,15 +371,26 @@ async function cmdWatch(
   }
 
   if (!finished) {
-    const stalled = Date.now() - lastActivity > stallMs;
-    const marker: CompactEvent = {
-      at: new Date().toISOString(),
-      type: stalled ? 'stalled' : 'error',
-      session: sessionID,
-      ...(stalled
-        ? { text: 'no activity within --stall budget; the model call is probably hung' }
-        : { text: 'watch stopped before the session reported idle' }),
-    };
+    const quiet = Date.now() - lastActivity > stallMs;
+    // Silence while a permission is outstanding is not a hung model: it is the
+    // gate doing its job. Reporting the two as the same thing misleads the
+    // supervisor into "it crashed" when the answer is "nobody answered".
+    const marker: CompactEvent = pendingPermission
+      ? {
+          at: new Date().toISOString(),
+          type: 'waiting',
+          session: sessionID,
+          detail: { id: pendingPermission },
+          text: 'blocked on a permission request',
+        }
+      : {
+          at: new Date().toISOString(),
+          type: quiet ? 'stalled' : 'error',
+          session: sessionID,
+          ...(quiet
+            ? { text: 'no activity within --stall budget; the model call is probably hung' }
+            : { text: 'watch stopped before the session reported idle' }),
+        };
     appendEvent(sessionID, marker);
     if (flags.json) console.log(JSON.stringify(marker));
     else console.log(formatEvent(marker));
@@ -490,6 +517,161 @@ async function cmdAbort(
   return 0;
 }
 
+function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return 'unknown';
+  const seconds = Math.round(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  if (hours > 0) return `${hours}h ${minutes % 60}m`;
+  if (minutes > 0) return `${minutes}m ${seconds % 60}s`;
+  return `${seconds}s`;
+}
+
+function formatTokens(count: number): string {
+  return count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count);
+}
+
+async function sessionContext(
+  client: OcxClient,
+  sessionID: string,
+  flags: ParsedArgs['flags'],
+): Promise<{ session: SessionInfo; directory: string | undefined }> {
+  const session = await client.request<SessionInfo>('GET', `/session/${sessionID}`);
+  const directory = typeof flags.dir === 'string' ? resolve(flags.dir) : session.directory;
+  return { session, directory };
+}
+
+async function cmdDiff(
+  cfg: OcxConfig,
+  flags: ParsedArgs['flags'],
+  positional: string[],
+): Promise<number> {
+  const sessionID = positional[0];
+  if (!sessionID) {
+    console.error('diff needs a session id');
+    return 1;
+  }
+
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+  const { directory } = await sessionContext(client, sessionID, flags);
+
+  if (!directory) {
+    console.error('session has no directory');
+    return 1;
+  }
+  if (!isGitRepo(directory)) {
+    console.error(`not a git repository: ${directory}`);
+    console.error("attribution needs git; opencode's own /diff only reports internal snapshots");
+    return 1;
+  }
+
+  const files = changesSinceBaseline(directory, readBaseline(sessionID));
+
+  out(flags, files, () => {
+    if (files.length === 0) {
+      console.log('no changes since the session started');
+      return;
+    }
+    for (const file of files) {
+      const counts = `+${file.additions} -${file.deletions}`;
+      const mark = file.preexisting ? '  (already dirty before)' : '';
+      console.log(`${file.status.padEnd(2)} ${file.path}  ${counts}${mark}`);
+    }
+    const fresh = files.filter((file) => !file.preexisting);
+    console.log('');
+    console.log(`${fresh.length} file(s) changed by this session`);
+  });
+  return 0;
+}
+
+async function cmdReport(
+  cfg: OcxConfig,
+  flags: ParsedArgs['flags'],
+  positional: string[],
+): Promise<number> {
+  const sessionID = positional[0];
+  if (!sessionID) {
+    console.error('report needs a session id');
+    return 1;
+  }
+
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+  const { session, directory } = await sessionContext(client, sessionID, flags);
+
+  let busy = false;
+  try {
+    const statuses = await client.request<Record<string, unknown>>('GET', '/session/status');
+    busy = Object.prototype.hasOwnProperty.call(statuses, sessionID);
+  } catch {
+    /* status is a nicety */
+  }
+
+  const files =
+    directory && isGitRepo(directory)
+      ? changesSinceBaseline(directory, readBaseline(sessionID))
+      : [];
+  const fresh = files.filter((file) => !file.preexisting);
+
+  let todos: TodoItem[] = [];
+  if (directory) {
+    try {
+      const raw = await client.todo(sessionID, directory);
+      if (Array.isArray(raw)) todos = raw as TodoItem[];
+    } catch {
+      /* todos are optional */
+    }
+  }
+
+  const tokens = session.tokens;
+  const tokenTotal = tokens ? tokens.input + tokens.output + tokens.reasoning : 0;
+  const duration = (session.time?.updated ?? Date.now()) - (session.time?.created ?? Date.now());
+  const additions = fresh.reduce((sum, file) => sum + file.additions, 0);
+  const deletions = fresh.reduce((sum, file) => sum + file.deletions, 0);
+  const todosDone = todos.filter((todo) => todo.status === 'completed').length;
+  const model = session.model ? `${session.model.providerID}/${session.model.id}` : null;
+
+  out(
+    flags,
+    {
+      sessionID,
+      title: session.title ?? null,
+      directory: directory ?? null,
+      busy,
+      model,
+      variant: session.model?.variant ?? null,
+      agent: session.agent ?? null,
+      durationMs: duration,
+      cost: session.cost ?? 0,
+      tokens: { total: tokenTotal, ...(tokens ?? {}) },
+      changes: { files: fresh.length, additions, deletions },
+      todos: { total: todos.length, done: todosDone },
+    },
+    () => {
+      console.log(`session   ${sessionID}`);
+      console.log(`  title     ${session.title ?? '-'}`);
+      console.log(`  state     ${busy ? 'busy' : 'idle'}`);
+      console.log(
+        `  model     ${model ?? 'unknown'}${session.model?.variant ? ` (effort ${session.model.variant})` : ''}`,
+      );
+      console.log(`  agent     ${session.agent ?? '-'}`);
+      console.log(`  duration  ${formatDuration(duration)}`);
+      console.log(`  cost      $${session.cost ?? 0}`);
+      if (tokens) {
+        console.log(
+          `  tokens    ${formatTokens(tokenTotal)} (in ${formatTokens(tokens.input)}, out ${formatTokens(
+            tokens.output,
+          )}, reasoning ${formatTokens(tokens.reasoning)})`,
+        );
+      }
+      console.log(`  changes   ${fresh.length} file(s), +${additions} -${deletions}`);
+      if (todos.length > 0) console.log(`  todos     ${todosDone}/${todos.length} done`);
+    },
+  );
+  return 0;
+}
+
 /** Read-only commands may bootstrap the server; it is cheap and idempotent. */
 async function ensureServer(cfg: OcxConfig): Promise<void> {
   if (!(await isUp(cfg))) await startServer(cfg);
@@ -593,6 +775,10 @@ async function main(argv: string[]): Promise<number> {
       return cmdReply('deny', cfg, flags, positional);
     case 'abort':
       return cmdAbort(cfg, flags, positional);
+    case 'diff':
+      return cmdDiff(cfg, flags, positional);
+    case 'report':
+      return cmdReport(cfg, flags, positional);
     case 'doctor':
       return cmdDoctor(cfg, flags);
     default:

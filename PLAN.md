@@ -2,8 +2,8 @@
 
 > Ejecuta opencode como subagente desde cualquier agente de IA (Claude Code, Cursor, DSH, o el que venga).
 
-**Estado:** Fases 0, 1, 2 y 3 implementadas y probadas (`serve`, `stop`, `status`, `models`,
-`doctor`, `delegate`, `watch`, `pending`, `approve`, `deny`, `abort`). Reportes y MCP en curso.
+**Estado:** Fases 0 a 4 implementadas y probadas (`serve`, `stop`, `status`, `models`, `doctor`,
+`delegate`, `watch`, `pending`, `approve`, `deny`, `abort`, `diff`, `report`). MCP en curso.
 **Base técnica:** verificada contra opencode 1.19.3 en esta máquina, no contra documentación.
 
 ---

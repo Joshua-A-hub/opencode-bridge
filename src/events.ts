@@ -9,8 +9,10 @@ export interface CompactEvent {
     | 'text'
     | 'cost'
     | 'permission'
+    | 'replied'
     | 'idle'
     | 'error'
+    | 'waiting'
     | 'stalled';
   session?: string;
   detail?: Record<string, unknown>;
@@ -88,6 +90,8 @@ export function compactEvent(raw: unknown, sessionID: string): CompactEvent | nu
           patterns: props.patterns,
         },
       };
+    case 'permission.replied':
+      return { ...base, type: 'replied', detail: { id: props.id ?? props.requestID } };
     case 'message.part.updated': {
       const part = asRecord(props.part) as ToolPart | undefined;
       if (!part) return null;
@@ -205,6 +209,10 @@ export function formatEvent(event: CompactEvent): string {
       )} id=${String(event.detail?.id ?? '?')}`;
     case 'idle':
       return `${time} idle    session finished`;
+    case 'replied':
+      return `${time} reply   permission answered (${String(event.detail?.id ?? '?')})`;
+    case 'waiting':
+      return `${time} WAITING blocked on permission ${String(event.detail?.id ?? '?')} — run: ocbridge approve/list`;
     case 'error':
       return `${time} ERROR   ${event.text ?? ''}`;
     case 'stalled':

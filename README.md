@@ -24,7 +24,7 @@ Early, but the foundation is real and tested against opencode 1.19.3:
 - [x] `delegate` / `watch` — hand off work and follow it, with stall detection
 - [x] `pending` / `approve` / `deny` — permission gate
 - [x] `abort` — stop a session
-- [ ] `diff` / `report`
+- [x] `diff` / `report` — git-attributed changes and a cost/token summary
 - [ ] MCP server
 
 The design and the reasoning behind it live in [PLAN.md](PLAN.md).
@@ -108,6 +108,36 @@ The reason is handed back to the model, which adapts instead of giving up:
 Custom policy goes in `.ocx.json` as `permission`: an array of
 `{ "permission": "bash", "pattern": "git *", "action": "allow" }` where action is
 `allow`, `ask` or `deny`.
+
+### Reviewing the result
+
+```bash
+ocbridge diff <session>     # what changed, with line counts
+ocbridge report <session>   # model, effort, duration, tokens, cost, changes
+```
+
+```
+M  README.md  +2 -0
+M  dirty.txt  +1 -1  (already dirty before)
+
+1 file(s) changed by this session
+```
+
+```
+session   ses_da2033...
+  model     opencode/big-pickle (effort default)
+  duration  14s
+  cost      $0
+  tokens    7.5k (in 7.2k, out 175, reasoning 72)
+  changes   1 file(s), +2 -0
+```
+
+Attribution uses **git**, not opencode's own `/session/{id}/diff` — that endpoint returned
+nothing even where a file demonstrably changed. `delegate` records which files were already
+dirty, so pre-existing edits are never blamed on the session.
+
+`diff` therefore requires a git repository. That is also the safety net: commit before
+delegating and a bad run is one `git reset` away.
 
 Optional server password:
 
