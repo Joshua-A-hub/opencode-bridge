@@ -9,7 +9,7 @@ import {
 import { DEFAULT_PERMISSION, SHELL_HINT, loadConfig, type OcxConfig } from './config.js';
 import { OcxClient } from './client.js';
 import { compactEvent, iterEvents, type CompactEvent } from './events.js';
-import { buildDigest, formatDigest } from './digest.js';
+import { buildDigest, formatDigest, formatDigestRows, summarizeDigests } from './digest.js';
 import {
   captureBaseline,
   changesSinceBaseline,
@@ -289,6 +289,20 @@ const TOOLS = [
     },
   },
   {
+    name: 'ocbridge_watch_many',
+    description:
+      'One consolidated progress table for several sessions at once. Use it instead of calling ocbridge_progress once per worker: same information, one call, plus a summary.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionIDs: { type: 'array', items: { type: 'string' } },
+        dir: { type: 'string' },
+      },
+      required: ['sessionIDs'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'ocbridge_pending',
     description: 'List permission requests waiting for an answer.',
     inputSchema: {
@@ -447,6 +461,23 @@ async function handle(
       const stallMs = Number(args.stallSec ?? 60) * 1000;
       const result = await collectEvents(cfg, client, sessionID, timeoutMs, stallMs);
       return text({ sessionID, ...result });
+    }
+
+    case 'ocbridge_watch_many': {
+      const ids = Array.isArray(args.sessionIDs)
+        ? args.sessionIDs.filter((value): value is string => typeof value === 'string')
+        : [];
+      if (ids.length === 0) return failure('sessionIDs is required');
+      const dir = optionalString(args, 'dir');
+
+      const digests = await Promise.all(
+        ids.map((id) => buildDigest(client, id, { ...(dir ? { dir } : {}) })),
+      );
+      return text({
+        sessions: digests,
+        table: formatDigestRows(digests),
+        summary: summarizeDigests(digests),
+      });
     }
 
     case 'ocbridge_progress': {

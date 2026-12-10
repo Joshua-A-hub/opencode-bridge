@@ -12,7 +12,7 @@ import {
 import { OcxClient } from './client.js';
 import { runDoctor } from './doctor.js';
 import { compactEvent, formatEvent, iterEvents, type CompactEvent } from './events.js';
-import { buildDigest, formatDigest } from './digest.js';
+import { buildDigest, formatDigest, formatDigestRows, summarizeDigests } from './digest.js';
 import { DEFAULT_MAX_ROUNDS, recordReview } from './review.js';
 import { failover } from './failover.js';
 import { filterByScope, readScope, writeScope } from './scope.js';
@@ -48,6 +48,7 @@ Commands:
   review <session>   record a review round and decide whether to iterate
   failover <session> switch a stuck session to another free model
   fanout             start several parallel workers from a plan file
+  watch-many <ids>   consolidated progress table for several sessions
   pending [session]  permission requests waiting for an answer
   approve <target>   allow a pending request (session id or permission id)
   deny <target>      refuse a pending request
@@ -1004,6 +1005,38 @@ async function cmdFanout(
   }
 }
 
+async function cmdWatchMany(
+  cfg: OcxConfig,
+  flags: ParsedArgs['flags'],
+  positional: string[],
+): Promise<number> {
+  if (positional.length === 0) {
+    console.error('watch-many needs at least one session id');
+    return 1;
+  }
+
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+  const directory = typeof flags.dir === 'string' ? resolve(flags.dir) : undefined;
+
+  const digests = await Promise.all(
+    positional.map((sessionID) =>
+      buildDigest(client, sessionID, { ...(directory ? { dir: directory } : {}) }),
+    ),
+  );
+  const summary = summarizeDigests(digests);
+
+  out(flags, { sessions: digests, summary }, () => {
+    console.log(formatDigestRows(digests));
+    console.log('');
+    console.log(
+      `${summary.total} sesión(es): ${summary.busy} trabajando, ${summary.idle} terminadas, ` +
+        `${summary.waiting} esperando permiso, ${summary.stalled} sin respuesta · $${summary.cost}`,
+    );
+  });
+  return 0;
+}
+
 /** Read-only commands may bootstrap the server; it is cheap and idempotent. */
 async function ensureServer(cfg: OcxConfig): Promise<void> {
   if (!(await isUp(cfg))) await startServer(cfg);
@@ -1107,6 +1140,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdFailover(cfg, flags, positional);
     case 'fanout':
       return cmdFanout(cfg, flags);
+    case 'watch-many':
+      return cmdWatchMany(cfg, flags, positional);
     case 'pending':
       return cmdPending(cfg, flags, positional);
     case 'approve':

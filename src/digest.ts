@@ -8,6 +8,8 @@ export type DigestState = 'idle' | 'busy' | 'waiting' | 'stalled';
 
 export interface Digest {
   sessionID: string;
+  /** Human label for tables; falls back to a compact id when absent. */
+  title: string | null;
   state: DigestState;
   elapsedMs: number;
   /** Time since the last real event; silence, not progress. */
@@ -146,6 +148,7 @@ export async function buildDigest(
 
   return {
     sessionID,
+    title: session?.title ?? null,
     state,
     elapsedMs,
     quietMs,
@@ -172,8 +175,72 @@ const STATE_LABEL: Record<DigestState, string> = {
   stalled: 'SIN RESPUESTA',
 };
 
-export function formatDigest(digest: Digest): string {
-  const head = [
+export interface DigestsSummary {
+  total: number;
+  busy: number;
+  idle: number;
+  waiting: number;
+  stalled: number;
+  cost: number;
+  files: number;
+}
+
+export function summarizeDigests(digests: Digest[]): DigestsSummary {
+  const summary: DigestsSummary = {
+    total: digests.length,
+    busy: 0,
+    idle: 0,
+    waiting: 0,
+    stalled: 0,
+    cost: 0,
+    files: 0,
+  };
+  for (const digest of digests) {
+    summary[digest.state] += 1;
+    summary.cost += digest.cost;
+    summary.files += digest.files;
+  }
+  return summary;
+}
+
+/**
+ * One row per worker. Four workers polled separately is four times the noise;
+ * this is the shape the orchestrator actually needs to report.
+ */
+/**
+ * Session ids share a long prefix, so a plain slice collides across workers.
+ * Prefer the title, and keep the id's tail when falling back.
+ */
+function shortLabel(digest: Digest, titles: Record<string, string>): string {
+  const named = titles[digest.sessionID] ?? digest.title;
+  if (named && named.trim()) return named.trim();
+  return `${digest.sessionID.slice(0, 8)}…${digest.sessionID.slice(-4)}`;
+}
+
+export function formatDigestRows(digests: Digest[], titles: Record<string, string> = {}): string {
+  if (digests.length === 0) return '(no sessions)';
+
+  return digests
+    .map((digest) => {
+      const label = shortLabel(digest, titles).padEnd(16).slice(0, 16);
+      const parts = [
+        STATE_LABEL[digest.state].padEnd(16),
+        formatDuration(digest.elapsedMs).padStart(7),
+        `${digest.tools} tools`,
+        `${digest.files} arch`,
+      ];
+      if (digest.state === 'waiting' && digest.pendingPermission) {
+        parts.push(digest.pendingPermission);
+      }
+      if (digest.state === 'stalled') {
+        parts.push(`quieto ${formatDuration(digest.quietMs)}`);
+      }
+      return `${label} ${parts.join(' · ')}`;
+    })
+    .join('\n');
+}
+
+export function formatDigest(digest: Digest): string {  const head = [
     `${STATE_LABEL[digest.state]} ${formatDuration(digest.elapsedMs)}`,
     `${digest.tools} herramienta(s)`,
     digest.lastTool ? `última: ${digest.lastTool}` : null,
@@ -192,5 +259,9 @@ export function formatDigest(digest: Digest): string {
     tail.push(`sin actividad hace ${formatDuration(digest.quietMs)}`);
   }
 
-  return `${digest.sessionID.slice(0, 12)}… · ${head}\n  ${tail.join(' · ')}`;
+  const heading = digest.title?.trim()
+    ? `${digest.title.trim()} (${digest.sessionID.slice(0, 8)}…${digest.sessionID.slice(-4)})`
+    : `${digest.sessionID.slice(0, 12)}…`;
+
+  return `${heading} · ${head}\n  ${tail.join(' · ')}`;
 }

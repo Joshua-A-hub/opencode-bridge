@@ -122,6 +122,9 @@ Each worker's `diff` is filtered to its own scope, so `auth` cannot claim
 `parser`'s files. If a worker ends in `WAITING`, answer its permission like any
 other session.
 
+Track them with **`ocbridge_watch_many`**: one table for all workers, instead of
+one call per session.
+
 ## Review loop
 
 When a session reaches idle, the task is not finished — it is *reviewed*. Look
