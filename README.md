@@ -25,6 +25,7 @@ Early, but the foundation is real and tested against opencode 1.19.3:
 - [x] `pending` / `approve` / `deny` — permission gate
 - [x] `abort` — stop a session
 - [x] `diff` / `report` — git-attributed changes and a cost/token summary
+- [x] MCP server — the same operations for any MCP client
 - [ ] MCP server
 
 The design and the reasoning behind it live in [PLAN.md](PLAN.md).
@@ -61,6 +62,10 @@ ocbridge stop
 ocbridge delegate "add a test for parseDate" --dir ./app --model opencode/big-pickle
 # session ses_abc123
 # follow: ocbridge watch ses_abc123 --follow
+
+# safer: commit pending changes first, so the diff is clean and a bad run is
+# one `git reset` away
+ocbridge delegate "refactor the parser" --dir ./app --snapshot
 
 ocbridge watch ses_abc123 --follow   # stream until idle, stall or timeout
 ocbridge watch ses_abc123            # just the new lines since the last check
@@ -138,6 +143,29 @@ dirty, so pre-existing edits are never blamed on the session.
 
 `diff` therefore requires a git repository. That is also the safety net: commit before
 delegating and a bad run is one `git reset` away.
+
+### Use it from another agent (MCP)
+
+```bash
+ocbridge mcp     # speaks the Model Context Protocol over stdio
+```
+
+Register it in any MCP client — Claude Code, Cursor, or an agent like this one:
+
+```json
+{
+  "mcpServers": {
+    "opencode-bridge": { "command": "ocbridge", "args": ["mcp"] }
+  }
+}
+```
+
+Nine tools: `ocbridge_status`, `ocbridge_models`, `ocbridge_delegate`, `ocbridge_watch`,
+`ocbridge_pending`, `ocbridge_permission`, `ocbridge_diff`, `ocbridge_report`, `ocbridge_abort`.
+
+An orchestrating agent can then run the whole loop — delegate, follow, approve, report —
+without ever seeing a command line. stdout carries only protocol traffic; diagnostics go to
+stderr.
 
 Optional server password:
 

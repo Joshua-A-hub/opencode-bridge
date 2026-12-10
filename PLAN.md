@@ -2,8 +2,7 @@
 
 > Ejecuta opencode como subagente desde cualquier agente de IA (Claude Code, Cursor, DSH, o el que venga).
 
-**Estado:** Fases 0 a 4 implementadas y probadas (`serve`, `stop`, `status`, `models`, `doctor`,
-`delegate`, `watch`, `pending`, `approve`, `deny`, `abort`, `diff`, `report`). MCP en curso.
+**Estado:** Fases 0 a 5 implementadas y probadas. Falta documentación final (Fase 6).
 **Base técnica:** verificada contra opencode 1.19.3 en esta máquina, no contra documentación.
 
 ---
@@ -153,10 +152,11 @@ ocx mcp                                arranca el servidor MCP (stdio)
 
 ### Herramientas MCP
 
-`ocx_status`, `ocx_models`, `ocx_delegate`, `ocx_watch`, `ocx_pending`,
-`ocx_permission_reply`, `ocx_diff`, `ocx_todo`, `ocx_reply`, `ocx_abort`, `ocx_report`.
+`ocbridge_status`, `ocbridge_models`, `ocbridge_delegate`, `ocbridge_watch`, `ocbridge_pending`,
+`ocbridge_permission`, `ocbridge_diff`, `ocbridge_report`, `ocbridge_abort`.
 
-`ocx_watch` **no bloquea**: devuelve lo nuevo desde un cursor. El agente decide cuándo volver.
+`ocbridge_watch` **no bloquea** sin `follow`: devuelve lo nuevo desde un cursor. El agente decide
+cuándo volver.
 
 ## 8. Estructura del repo
 

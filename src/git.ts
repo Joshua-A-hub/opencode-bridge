@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { runsDir } from './runs.js';
 
 /**
@@ -29,6 +29,32 @@ export function isGitRepo(dir: string): boolean {
   }
 }
 
+export function repoRoot(dir: string): string | null {
+  try {
+    return git(dir, ['rev-parse', '--show-toplevel']).trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Git resolves to the nearest enclosing repository, which may be far above the
+ * delegated directory (a home directory that happens to be a repo is the usual
+ * trap). Everything is scoped with a `.` pathspec and paths are made relative
+ * to the delegated directory.
+ */
+function subtreePrefix(dir: string): string | null {
+  const root = repoRoot(dir);
+  if (!root) return null;
+  const rel = relative(root, dir).replace(/\\/g, '/');
+  return rel === '' ? null : rel.endsWith('/') ? rel : `${rel}/`;
+}
+
+function stripPrefix(rawPath: string, prefix: string | null): string {
+  if (!prefix) return rawPath;
+  return rawPath.startsWith(prefix) ? rawPath.slice(prefix.length) : rawPath;
+}
+
 export function headSha(dir: string): string | null {
   try {
     return git(dir, ['rev-parse', 'HEAD']).trim();
@@ -45,9 +71,12 @@ function unquote(raw: string): string {
 }
 
 export function statusEntries(dir: string): GitEntry[] {
+  const prefix = subtreePrefix(dir);
   let out: string;
   try {
-    out = git(dir, ['status', '--porcelain']);
+    // -uall expands untracked directories into files, otherwise a whole new
+    // folder collapses into one entry and attribution loses detail.
+    out = git(dir, ['status', '--porcelain', '--untracked-files=all', '--', '.']);
   } catch {
     return [];
   }
@@ -56,8 +85,9 @@ export function statusEntries(dir: string): GitEntry[] {
     .filter((line) => line.trim().length > 0)
     .map((line) => ({
       status: line.slice(0, 2).trim() || '??',
-      path: unquote(line.slice(3).trim()),
-    }));
+      path: stripPrefix(unquote(line.slice(3).trim()), prefix),
+    }))
+    .filter((entry) => entry.path.length > 0);
 }
 
 export interface NumStat {
@@ -67,18 +97,19 @@ export interface NumStat {
 }
 
 export function numStat(dir: string): Map<string, NumStat> {
+  const prefix = subtreePrefix(dir);
   const map = new Map<string, NumStat>();
   let out: string;
   try {
-    out = git(dir, ['diff', '--numstat']);
+    out = git(dir, ['diff', '--numstat', '--', '.']);
   } catch {
     return map;
   }
   for (const line of out.split('\n').filter(Boolean)) {
     const [added, removed, path] = line.split('\t');
     if (!path) continue;
-    map.set(path, {
-      path,
+    map.set(stripPrefix(path, prefix), {
+      path: stripPrefix(path, prefix),
       additions: Number(added) || 0,
       deletions: Number(removed) || 0,
     });
@@ -98,8 +129,36 @@ function baselineFile(sessionID: string): string {
   return join(runsDir(), `${sessionID}.baseline.json`);
 }
 
-export function captureBaseline(dir: string): GitBaseline {
-  const isRepo = isGitRepo(dir);
+/**
+ * Commit everything so the working tree is clean. Used by `delegate
+ * --snapshot`: it gives a clean attribution baseline for `diff` and a
+ * one-command rollback point if the session goes wrong.
+ *
+ * An explicit identity is passed so this works even when the repo has no
+ * user.name/user.email configured.
+ */
+export function commitAll(dir: string, message: string): boolean {
+  if (!isGitRepo(dir)) return false;
+  try {
+    git(dir, ['add', '-A']);
+    git(dir, [
+      '-c',
+      'user.name=ocbridge',
+      '-c',
+      'user.email=ocbridge@localhost',
+      'commit',
+      '--no-verify',
+      '-m',
+      message,
+    ]);
+    return true;
+  } catch {
+    // Nothing staged, or no HEAD yet; either way there is nothing to snapshot.
+    return false;
+  }
+}
+
+export function captureBaseline(dir: string): GitBaseline {  const isRepo = isGitRepo(dir);
   return {
     at: new Date().toISOString(),
     isRepo,

@@ -7,8 +7,10 @@ import { compactEvent, formatEvent, iterEvents, type CompactEvent } from './even
 import {
   captureBaseline,
   changesSinceBaseline,
+  commitAll,
   isGitRepo,
   readBaseline,
+  statusEntries,
   writeBaseline,
 } from './git.js';
 import { listModels, renderTable } from './models.js';
@@ -34,6 +36,7 @@ Commands:
   abort <session>    stop a session
   diff <session>     what files did it change (git-attributed)
   report <session>   model, effort, duration, tokens, cost and changes
+  mcp                run as an MCP server on stdio (for other agents)
   doctor             check opencode version and API compatibility
   help               show this help
 
@@ -46,6 +49,7 @@ Options:
   --variant <name>   reasoning effort; valid values come from \`models\`
   --agent <name>     opencode agent (default: build)
   --title <text>     session title
+  --snapshot         with \`delegate\`: commit pending changes first (git only)
   --follow           with \`watch\`: stream live until idle, stall or timeout
   --always           with \`approve\`: remember this pattern from now on
   --message <text>   with \`deny\`: reason handed back to the model
@@ -233,6 +237,19 @@ async function cmdDelegate(
   const variant =
     typeof flags.variant === 'string' ? flags.variant : (cfg.defaultVariant || undefined);
   const title = typeof flags.title === 'string' ? flags.title : truncate(order, 60);
+
+  // Optional safety net: leave a clean tree so attribution is unambiguous and
+  // a bad run is one `git reset` away.
+  if (flags.snapshot && isGitRepo(directory) && statusEntries(directory).length > 0) {
+    const committed = commitAll(directory, `snapshot: before ocbridge delegation`);
+    if (!flags.json) {
+      console.log(
+        committed
+          ? 'snapshot: committed pending changes before delegating'
+          : 'snapshot: could not commit (nothing staged?)',
+      );
+    }
+  }
 
   const permission =
     cfg.permission && cfg.permission.length > 0 ? cfg.permission : DEFAULT_PERMISSION;
@@ -672,6 +689,13 @@ async function cmdReport(
   return 0;
 }
 
+/** Loaded on demand: the MCP SDK is only needed when running as a server. */
+async function cmdMcp(): Promise<number> {
+  const { runMcpServer } = await import('./mcp.js');
+  await runMcpServer();
+  return 0;
+}
+
 /** Read-only commands may bootstrap the server; it is cheap and idempotent. */
 async function ensureServer(cfg: OcxConfig): Promise<void> {
   if (!(await isUp(cfg))) await startServer(cfg);
@@ -779,6 +803,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdDiff(cfg, flags, positional);
     case 'report':
       return cmdReport(cfg, flags, positional);
+    case 'mcp':
+      return cmdMcp();
     case 'doctor':
       return cmdDoctor(cfg, flags);
     default:

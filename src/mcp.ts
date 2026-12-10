@@ -1,0 +1,437 @@
+import { resolve } from 'node:path';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  type CallToolResult,
+} from '@modelcontextprotocol/sdk/types.js';
+import { DEFAULT_PERMISSION, loadConfig, type OcxConfig } from './config.js';
+import { OcxClient } from './client.js';
+import { compactEvent, iterEvents, type CompactEvent } from './events.js';
+import {
+  captureBaseline,
+  changesSinceBaseline,
+  commitAll,
+  isGitRepo,
+  readBaseline,
+  statusEntries,
+  writeBaseline,
+} from './git.js';
+import { listModels } from './models.js';
+import { appendEvent, readCursor, readEvents, writeCursor } from './runs.js';
+import { isUp, startServer } from './server.js';
+import type { Session, SessionInfo } from './types.js';
+
+/**
+ * MCP surface. Rules of the road:
+ *  - stdout belongs to the protocol; every diagnostic goes to stderr.
+ *  - tools return JSON so any client can consume it without parsing prose.
+ */
+
+async function ensureServer(cfg: OcxConfig): Promise<void> {
+  if (!(await isUp(cfg))) await startServer(cfg);
+}
+
+function text(payload: unknown): CallToolResult {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+  };
+}
+
+function failure(message: string): CallToolResult {
+  return { content: [{ type: 'text', text: message }], isError: true };
+}
+
+function optionalString(args: Record<string, unknown>, key: string): string | undefined {
+  const value = args[key];
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+async function resolveDirectory(
+  client: OcxClient,
+  target: string | undefined,
+  explicit?: string,
+): Promise<string | undefined> {
+  if (explicit) return resolve(explicit);
+  if (target?.startsWith('ses')) {
+    try {
+      return (await client.request<Session>('GET', `/session/${target}`)).directory;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+async function collectEvents(
+  cfg: OcxConfig,
+  client: OcxClient,
+  sessionID: string,
+  timeoutMs: number,
+  stallMs: number,
+): Promise<{ events: CompactEvent[]; finished: boolean; paused: boolean }> {
+  const controller = new AbortController();
+  const events: CompactEvent[] = [];
+  let lastActivity = Date.now();
+  let pendingPermission: string | undefined;
+  let finished = false;
+
+  const stallTimer = setInterval(() => {
+    if (Date.now() - lastActivity > stallMs) controller.abort();
+  }, 2000);
+  const timeoutTimer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    for await (const raw of iterEvents(client.base, cfg.password, controller.signal)) {
+      const event = compactEvent(raw, sessionID);
+      if (!event) continue;
+
+      lastActivity = Date.now();
+      appendEvent(sessionID, event);
+      events.push(event);
+
+      if (event.type === 'permission') pendingPermission = String(event.detail?.id ?? '');
+      if (event.type === 'replied') pendingPermission = undefined;
+      if (event.type === 'idle') {
+        finished = true;
+        break;
+      }
+    }
+  } catch {
+    /* aborted by the stall or timeout timer */
+  } finally {
+    clearInterval(stallTimer);
+    clearTimeout(timeoutTimer);
+  }
+
+  let paused = false;
+  if (!finished) {
+    const marker: CompactEvent = pendingPermission
+      ? {
+          at: new Date().toISOString(),
+          type: 'waiting',
+          session: sessionID,
+          detail: { id: pendingPermission },
+          text: 'blocked on a permission request',
+        }
+      : {
+          at: new Date().toISOString(),
+          type: 'stalled',
+          session: sessionID,
+          text: 'no activity within the stall budget',
+        };
+    paused = Boolean(pendingPermission);
+    appendEvent(sessionID, marker);
+    events.push(marker);
+  }
+
+  return { events, finished, paused };
+}
+
+const TOOLS = [
+  {
+    name: 'ocbridge_status',
+    description:
+      'Check whether the local opencode server is up, its version, pid and how many sessions exist.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'ocbridge_models',
+    description:
+      'List usable models with context size, cost and reasoning-effort presets (the valid values for the `variant` field).',
+    inputSchema: {
+      type: 'object',
+      properties: { provider: { type: 'string', description: 'filter by provider id' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ocbridge_delegate',
+    description:
+      'Hand a task to opencode. Returns immediately with a session id; use ocbridge_watch to follow it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        order: { type: 'string', description: 'what opencode should do' },
+        dir: { type: 'string', description: 'working directory (defaults to the server directory)' },
+        model: { type: 'string', description: 'provider/model, see ocbridge_models' },
+        variant: { type: 'string', description: 'reasoning effort, see ocbridge_models' },
+        agent: { type: 'string', description: 'opencode agent, e.g. build or plan' },
+        title: { type: 'string' },
+        snapshot: {
+          type: 'boolean',
+          description: 'commit pending git changes first, for clean attribution and rollback',
+        },
+      },
+      required: ['order'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ocbridge_watch',
+    description:
+      'Read what a session did. Without follow it returns only events since the last call. With follow it streams until idle, a permission request, a stall or the timeout.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionID: { type: 'string' },
+        follow: { type: 'boolean' },
+        timeoutSec: { type: 'number', description: 'follow only, default 120' },
+        stallSec: { type: 'number', description: 'follow only, default 60' },
+      },
+      required: ['sessionID'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ocbridge_pending',
+    description: 'List permission requests waiting for an answer.',
+    inputSchema: {
+      type: 'object',
+      properties: { sessionID: { type: 'string' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ocbridge_permission',
+    description:
+      'Approve or deny a pending permission request. Blocked sessions do not time out on their own.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', description: 'session id (ses_) or permission id (per_)' },
+        reply: { type: 'string', enum: ['once', 'always', 'reject'] },
+        message: { type: 'string', description: 'reason handed back to the model when rejecting' },
+        dir: { type: 'string' },
+      },
+      required: ['target', 'reply'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ocbridge_diff',
+    description:
+      'Files changed since the session started, attributed with git so pre-existing edits are not blamed on it.',
+    inputSchema: {
+      type: 'object',
+      properties: { sessionID: { type: 'string' }, dir: { type: 'string' } },
+      required: ['sessionID'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ocbridge_report',
+    description: 'Model, effort, duration, tokens, cost and change summary for a session.',
+    inputSchema: {
+      type: 'object',
+      properties: { sessionID: { type: 'string' }, dir: { type: 'string' } },
+      required: ['sessionID'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ocbridge_abort',
+    description: 'Stop a running session.',
+    inputSchema: {
+      type: 'object',
+      properties: { sessionID: { type: 'string' }, dir: { type: 'string' } },
+      required: ['sessionID'],
+      additionalProperties: false,
+    },
+  },
+];
+
+async function handle(
+  name: string,
+  args: Record<string, unknown>,
+  cfg: OcxConfig,
+): Promise<CallToolResult> {
+  await ensureServer(cfg);
+  const client = new OcxClient(cfg);
+
+  switch (name) {
+    case 'ocbridge_status': {
+      const health = await client.health();
+      const sessions = await client.sessions();
+      return text({
+        url: client.base,
+        version: health.version,
+        sessions: sessions.length,
+        password: Boolean(cfg.password),
+      });
+    }
+
+    case 'ocbridge_models': {
+      const provider = optionalString(args, 'provider');
+      let rows = await listModels(client);
+      if (provider) rows = rows.filter((row) => row.provider === provider);
+      return text(rows);
+    }
+
+    case 'ocbridge_delegate': {
+      const order = optionalString(args, 'order');
+      if (!order) return failure('order is required');
+
+      const directory = resolve(optionalString(args, 'dir') ?? process.cwd());
+      const modelRaw = optionalString(args, 'model');
+      let model: { providerID: string; modelID: string } | undefined;
+      if (modelRaw) {
+        const slash = modelRaw.indexOf('/');
+        if (slash <= 0) return failure(`model must look like provider/model, got "${modelRaw}"`);
+        model = { providerID: modelRaw.slice(0, slash), modelID: modelRaw.slice(slash + 1) };
+      }
+
+      const agent = optionalString(args, 'agent');
+      const variant = optionalString(args, 'variant') ?? cfg.defaultVariant;
+
+      let snapshotted = false;
+      if (args.snapshot === true && isGitRepo(directory) && statusEntries(directory).length > 0) {
+        snapshotted = commitAll(directory, 'snapshot: before ocbridge delegation');
+      }
+
+      const session = await client.createSession(
+        {
+          title: optionalString(args, 'title') ?? order.slice(0, 60),
+          ...(agent ? { agent } : {}),
+          permission: cfg.permission && cfg.permission.length > 0 ? cfg.permission : DEFAULT_PERMISSION,
+        },
+        directory,
+      );
+      writeBaseline(session.id, captureBaseline(directory));
+
+      await client.promptAsync(
+        session.id,
+        {
+          parts: [{ type: 'text', text: order }],
+          ...(model ? { model } : {}),
+          ...(variant ? { variant } : {}),
+          ...(agent ? { agent } : {}),
+        },
+        directory,
+      );
+
+      return text({ sessionID: session.id, directory, model: model ?? null, variant: variant ?? null, snapshotted });
+    }
+
+    case 'ocbridge_watch': {
+      const sessionID = optionalString(args, 'sessionID');
+      if (!sessionID) return failure('sessionID is required');
+
+      if (args.follow !== true) {
+        const from = readCursor(sessionID);
+        const { events, next } = readEvents(sessionID, from);
+        writeCursor(sessionID, next);
+        return text({ sessionID, events, exhausted: true });
+      }
+
+      const timeoutMs = Number(args.timeoutSec ?? 120) * 1000;
+      const stallMs = Number(args.stallSec ?? 60) * 1000;
+      const result = await collectEvents(cfg, client, sessionID, timeoutMs, stallMs);
+      return text({ sessionID, ...result });
+    }
+
+    case 'ocbridge_pending': {
+      const sessionID = optionalString(args, 'sessionID');
+      const directory = await resolveDirectory(client, sessionID, optionalString(args, 'dir'));
+      const all = await client.permissions(directory);
+      return text(sessionID ? all.filter((item) => item.sessionID === sessionID) : all);
+    }
+
+    case 'ocbridge_permission': {
+      const target = optionalString(args, 'target');
+      if (!target) return failure('target is required');
+      const reply = args.reply;
+      if (reply !== 'once' && reply !== 'always' && reply !== 'reject') {
+        return failure('reply must be once, always or reject');
+      }
+
+      const directory = await resolveDirectory(client, target, optionalString(args, 'dir'));
+      let ids: string[];
+      if (target.startsWith('per')) {
+        ids = [target];
+      } else {
+        ids = (await client.permissions(directory))
+          .filter((item) => item.sessionID === target)
+          .map((item) => item.id);
+      }
+      if (ids.length === 0) return failure(`no pending permission for ${target}`);
+
+      const message = optionalString(args, 'message');
+      for (const id of ids) await client.replyPermission(id, reply, directory, message);
+      return text({ reply, replied: ids });
+    }
+
+    case 'ocbridge_diff': {
+      const sessionID = optionalString(args, 'sessionID');
+      if (!sessionID) return failure('sessionID is required');
+      const directory = await resolveDirectory(client, sessionID, optionalString(args, 'dir'));
+      if (!directory) return failure('session has no directory');
+      if (!isGitRepo(directory)) return failure(`not a git repository: ${directory}`);
+      return text(changesSinceBaseline(directory, readBaseline(sessionID)));
+    }
+
+    case 'ocbridge_report': {
+      const sessionID = optionalString(args, 'sessionID');
+      if (!sessionID) return failure('sessionID is required');
+      const session = await client.request<SessionInfo>('GET', `/session/${sessionID}`);
+      const directory = await resolveDirectory(client, sessionID, optionalString(args, 'dir'));
+      const files =
+        directory && isGitRepo(directory)
+          ? changesSinceBaseline(directory, readBaseline(sessionID)).filter((f) => !f.preexisting)
+          : [];
+      return text({
+        sessionID,
+        title: session.title ?? null,
+        model: session.model ?? null,
+        agent: session.agent ?? null,
+        cost: session.cost ?? 0,
+        tokens: session.tokens ?? null,
+        durationMs:
+          (session.time?.updated ?? Date.now()) - (session.time?.created ?? Date.now()),
+        changes: {
+          files: files.length,
+          additions: files.reduce((sum, file) => sum + file.additions, 0),
+          deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+        },
+      });
+    }
+
+    case 'ocbridge_abort': {
+      const sessionID = optionalString(args, 'sessionID');
+      if (!sessionID) return failure('sessionID is required');
+      const directory = await resolveDirectory(client, sessionID, optionalString(args, 'dir'));
+      await client.abort(sessionID, directory);
+      return text({ aborted: sessionID });
+    }
+
+    default:
+      return failure(`unknown tool: ${name}`);
+  }
+}
+
+export async function runMcpServer(): Promise<void> {
+  const cfg = loadConfig(process.cwd());
+
+  const server = new Server(
+    { name: 'opencode-bridge', version: '0.1.0' },
+    { capabilities: { tools: {} } },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: rawArgs } = request.params;
+    const args = (rawArgs ?? {}) as Record<string, unknown>;
+    try {
+      return await handle(name, args, cfg);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(`[ocbridge] ${name} failed: ${message}`);
+      return failure(message);
+    }
+  });
+
+  await server.connect(new StdioServerTransport());
+  console.error('[ocbridge] MCP server ready on stdio');
+}
