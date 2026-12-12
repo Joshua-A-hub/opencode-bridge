@@ -26,7 +26,8 @@ import { failover } from './failover.js';
 import { filterByScope, readScope, writeScope } from './scope.js';
 import { DEFAULT_MAX_WORKERS, executeFanout, type WorkerSpec } from './fanout.js';
 import { appendEvent, readCursor, readEvents, writeCursor } from './runs.js';
-import { isUp, startServer } from './server.js';
+import { isUp, startServer, stopServer } from './server.js';
+import { runDoctor } from './doctor.js';
 import type { Session, SessionInfo } from './types.js';
 import { VERSION } from './version.js';
 
@@ -303,6 +304,18 @@ const TOOLS = [
     },
   },
   {
+    name: 'ocbridge_doctor',
+    description:
+      'Check that the opencode version and every API route this build depends on still exist. Use it when something fails for no obvious reason, or after an opencode upgrade. It does not start the server: if the server is down it reports that.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'ocbridge_stop',
+    description:
+      'Stop the local opencode server. Use it when you are done for a while, or to recover from a wedged server. Running sessions are stopped with it.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
     name: 'ocbridge_pending',
     description: 'List permission requests waiting for an answer.',
     inputSchema: {
@@ -365,8 +378,21 @@ async function handle(
   args: Record<string, unknown>,
   cfg: OcxConfig,
 ): Promise<CallToolResult> {
-  await ensureServer(cfg);
+  // Starting the server is the right default, but not for the tools whose job
+  // is to report on it or shut it down: doctor would "fix" what it diagnoses,
+  // and stop would start a server just to kill it.
+  if (name !== 'ocbridge_stop' && name !== 'ocbridge_doctor') {
+    await ensureServer(cfg);
+  }
   const client = new OcxClient(cfg);
+
+  if (name === 'ocbridge_doctor') {
+    return text(await runDoctor(cfg));
+  }
+
+  if (name === 'ocbridge_stop') {
+    return text(await stopServer(cfg));
+  }
 
   switch (name) {
     case 'ocbridge_status': {

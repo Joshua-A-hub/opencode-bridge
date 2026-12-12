@@ -98,6 +98,31 @@ Sesión continuada.
 stop, tell the user, and decide whether to continue with your own tools. A paid
 model is a decision only the user can make, and they may not even have a key.
 
+## The worker brief
+
+Five parts, always:
+
+1. **Goal** — what must exist when it finishes.
+2. **Scope** — the files it owns and the files it must not touch. Said twice on
+   purpose: in `scope`, so attribution is enforced, and in the text, so the
+   model respects it. One does not replace the other.
+3. **Context** — what it needs to know about the project.
+4. **Limits** — what not to run, install or touch.
+5. **Definition of done** — how it is verified.
+
+```
+Arreglá src/auth.js: canLogin debe rechazar contraseñas de menos de 8
+caracteres y seguir aceptando las válidas.
+No toques src/parser.js: sus fallos son de otro worker.
+Verificá con node --check src/auth.js.
+```
+
+**Do not pad the brief with a persona.** "Eres un experto en seguridad" adds
+tokens and measurably little: what changes results is the concrete constraint,
+the file being owned, and the check that proves it. If you need a different
+working mode, opencode has agents (`build`, `plan`) — that is the supported
+mechanism, not role-play in the prompt.
+
 ## Parallel workers
 
 Only when the task splits into units with **disjoint files** and each unit has

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 — 2026-12-12
+
+### Added
+
+- `ocbridge_doctor` and `ocbridge_stop` as MCP tools. These were the last two
+  commands that only existed in the CLI, so the MCP surface now covers
+  everything. Neither auto-starts the server: doctor would "fix" what it
+  diagnoses, and stop would start one just to kill it.
+
 ## 0.2.0 — 2026-12-10
 
 ### Added
